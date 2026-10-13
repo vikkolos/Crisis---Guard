@@ -1,0 +1,16 @@
+{
+    "thresholds": {
+        "PUNCHING": 50,
+        "KICKING": 60,
+        "SLAPPING": 45,
+        "PUSHING": 40,
+        "PERSON_FALLING": 60
+    },
+    "fight_proximity": 50,
+    "choke_proximity": 25,
+    "violent_motion": 12000,
+    "extreme_motion": 20000,
+    "min_confidence": 0.7,
+    "alert_cooldown": 2,
+    "record_duration": 10
+}

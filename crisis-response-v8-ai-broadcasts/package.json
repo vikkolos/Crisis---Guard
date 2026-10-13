@@ -1,0 +1,19 @@
+{
+  "name": "crisis-response-system",
+  "version": "1.0.0",
+  "description": "Rapid Crisis Response System for Hospitality",
+  "scripts": {
+    "install:all": "npm install --prefix backend && npm install --prefix frontend",
+    "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\" \"npm run dev:evacuation\"",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "dev:evacuation": "cd evacuation-service && python app.py",
+    "start": "concurrently \"npm run start:backend\" \"npm run start:frontend\" \"npm run start:evacuation\"",
+    "start:backend": "npm --prefix backend start",
+    "start:frontend": "npm --prefix frontend run preview",
+    "start:evacuation": "cd evacuation-service && python app.py"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  }
+}

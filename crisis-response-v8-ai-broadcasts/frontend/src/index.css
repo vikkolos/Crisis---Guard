@@ -1,0 +1,158 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #0a0d14;
+  --surface: #111827;
+  --card: #1a2235;
+  --border: #1e2d45;
+  --accent: #ef4444;
+  --warn: #f59e0b;
+  --safe: #10b981;
+  --info: #3b82f6;
+  --text: #e2e8f0;
+  --muted: #64748b;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Inter', sans-serif;
+  overflow-x: hidden;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 4px; height: 4px; }
+::-webkit-scrollbar-track { background: var(--surface); }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
+/* Alert pulse animations */
+@keyframes criticalPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.6); }
+  50% { box-shadow: 0 0 0 8px rgba(239, 68, 68, 0); }
+}
+
+@keyframes highPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.5); }
+  50% { box-shadow: 0 0 0 6px rgba(245, 158, 11, 0); }
+}
+
+@keyframes slideInRight {
+  from { transform: translateX(100%); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+@keyframes fadeUp {
+  from { transform: translateY(16px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes scanLine {
+  0% { transform: translateY(-100%); }
+  100% { transform: translateY(100vh); }
+}
+
+@keyframes radarPing {
+  0% { transform: scale(0.5); opacity: 1; }
+  100% { transform: scale(2); opacity: 0; }
+}
+
+.animate-critical { animation: criticalPulse 1.2s ease-in-out infinite; }
+.animate-high { animation: highPulse 1.8s ease-in-out infinite; }
+.animate-slide-in { animation: slideInRight 0.35s cubic-bezier(0.16, 1, 0.3, 1); }
+.animate-fade-up { animation: fadeUp 0.4s ease-out; }
+
+/* Glassmorphism */
+.glass {
+  background: rgba(26, 34, 53, 0.8);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(30, 45, 69, 0.6);
+}
+
+/* SOS button */
+.sos-button {
+  position: relative;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #ef4444, #b91c1c);
+  box-shadow: 0 0 30px rgba(239, 68, 68, 0.4);
+  transition: all 0.15s ease;
+}
+
+.sos-button:active {
+  transform: scale(0.96);
+  box-shadow: 0 0 50px rgba(239, 68, 68, 0.7);
+}
+
+.sos-button::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid rgba(239, 68, 68, 0.4);
+  animation: criticalPulse 1.5s ease-in-out infinite;
+}
+
+/* Severity badges */
+.badge-critical { background: rgba(239, 68, 68, 0.15); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.3); }
+.badge-high { background: rgba(245, 158, 11, 0.15); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.3); }
+.badge-medium { background: rgba(59, 130, 246, 0.15); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.3); }
+.badge-low { background: rgba(16, 185, 129, 0.15); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.3); }
+
+/* Status colors */
+.status-active { color: #ef4444; }
+.status-acknowledged { color: #f59e0b; }
+.status-responding { color: #3b82f6; }
+.status-resolved { color: #10b981; }
+.status-false_alarm { color: #64748b; }
+
+/* Leaflet overrides */
+.leaflet-container {
+  background: #0a0d14 !important;
+  font-family: 'Inter', sans-serif;
+}
+.leaflet-tile { filter: brightness(0.5) saturate(0.5) hue-rotate(180deg); }
+
+/* Grid layouts */
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  grid-template-rows: 64px 1fr;
+  height: 100vh;
+}
+
+/* Input styles */
+.crisis-input {
+  background: rgba(26, 34, 53, 0.8);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 14px;
+  transition: border-color 0.2s;
+  width: 100%;
+  outline: none;
+}
+.crisis-input:focus { border-color: var(--info); }
+.crisis-input::placeholder { color: var(--muted); }
+
+/* Alert card */
+.alert-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  transition: all 0.2s ease;
+  cursor: pointer;
+}
+.alert-card:hover { border-color: rgba(59, 130, 246, 0.4); transform: translateY(-1px); }
+.alert-card.critical { border-left: 3px solid #ef4444; }
+.alert-card.high { border-left: 3px solid #f59e0b; }
+.alert-card.medium { border-left: 3px solid #3b82f6; }
+.alert-card.low { border-left: 3px solid #10b981; }
