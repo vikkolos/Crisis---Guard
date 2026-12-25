@@ -12,6 +12,7 @@ import StaffDashboard from './components/staff/StaffDashboard';
 import DispatcherDashboard from './components/dispatcher/DispatcherDashboard';
 import LiveMap from './pages/LiveMap';
 import SimulationPanel from './components/simulation/SimulationPanel';
+import CameraCommandDashboard from './components/cameras/CameraCommandDashboard';
 
 function ProtectedLayout({ children, allowedRoles }) {
   const { user, isAuthenticated, logout } = useAuthStore();
@@ -90,6 +91,12 @@ function AppRoutes() {
       <Route path="/dispatcher/reports" element={
         <ProtectedLayout allowedRoles={['dispatcher', 'admin']}>
           <DispatcherDashboard />
+        </ProtectedLayout>
+      } />
+
+      <Route path="/cameras" element={
+        <ProtectedLayout allowedRoles={['admin', 'dispatcher', 'staff']}>
+          <CameraCommandDashboard />
         </ProtectedLayout>
       } />
 

@@ -7,6 +7,13 @@ export default defineConfig({
     port: 5173,
     // Prevent ECONNABORTED by keeping proxy connections alive
     proxy: {
+      '/api/cameras/proxy-stream': {
+        target: 'http://localhost:3001',
+        changeOrigin: true,
+        secure: false,
+        timeout: 0,
+        proxyTimeout: 0,
+      },
       '/api': {
         target: 'http://localhost:3001',
         changeOrigin: true,

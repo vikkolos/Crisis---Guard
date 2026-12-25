@@ -12,6 +12,7 @@ import winsound
 import requests
 import threading
 import base64
+import argparse
 
 # Fix Windows console encoding for emoji/unicode output
 sys.stdout.reconfigure(encoding='utf-8')
@@ -257,9 +258,41 @@ class FireDetector:
 # → Sends alerts to CrisisGuard v8 backend
 # ============================================
 CRISIS_API_URL = "http://localhost:3001/api/alerts/ai-detect"
+CAMERA_FRAME_URL_TEMPLATE = "http://localhost:3001/api/cameras/{camera_id}/frame"
+
+def push_frame_to_dashboard(camera_id, frame, is_fire, is_violence, fire_conf, violence_conf, fps):
+    """Push a throttled annotated JPEG frame to CrisisGuard so /cameras displays the live feed."""
+    if not camera_id:
+        return
+    try:
+        small = cv2.resize(frame, (480, 360))
+        ok, buf = cv2.imencode(".jpg", small, [int(cv2.IMWRITE_JPEG_QUALITY), 65])
+        if not ok:
+            return
+        b64 = base64.b64encode(buf.tobytes()).decode("ascii")
+        def _post():
+            try:
+                requests.post(
+                    CAMERA_FRAME_URL_TEMPLATE.format(camera_id=camera_id),
+                    json={
+                        "frameBase64": b64,
+                        "isFire": bool(is_fire),
+                        "isViolence": bool(is_violence),
+                        "fireConf": float(fire_conf),
+                        "violenceConf": float(violence_conf),
+                        "fps": int(fps),
+                    },
+                    timeout=2,
+                )
+            except Exception:
+                pass
+        threading.Thread(target=_post, daemon=True).start()
+    except Exception:
+        pass
 
 def send_alert_to_api(threat_type, confidence, actions, evidence_path, evidence_type,
-                      people_count=0, fire_regions=0, sustained_sec=0):
+                      people_count=0, fire_regions=0, sustained_sec=0,
+                      camera_id=None, target_area="306"):
     """Send alert + evidence file to crisis-response-v8 backend in a background thread."""
     def _send():
         try:
@@ -268,13 +301,15 @@ def send_alert_to_api(threat_type, confidence, actions, evidence_path, evidence_
                 "threat_type": threat_type,
                 "confidence": str(confidence),
                 "actions": json.dumps(actions),
-                "room": "306",
+                "room": str(target_area or "306"),
                 "sustained_duration_sec": str(sustained_sec),
                 "people_count": str(people_count),
                 "fire_regions": str(fire_regions),
                 "evidence_type": evidence_type,
                 "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")
             }
+            if camera_id:
+                form_data["camera_id"] = str(camera_id)
 
             files = {}
             if evidence_path and os.path.exists(evidence_path):
@@ -282,7 +317,8 @@ def send_alert_to_api(threat_type, confidence, actions, evidence_path, evidence_
                 mime = "image/jpeg" if fname.endswith(".jpg") else "video/x-msvideo"
                 files["evidence_file"] = (fname, open(evidence_path, "rb"), mime)
 
-            print(f"  📡 Sending alert to CrisisGuard: {threat_type} (Room 306)...")
+            label = f"Camera {camera_id}" if camera_id else f"Room {target_area}"
+            print(f"  📡 Sending alert to CrisisGuard: {threat_type} ({label})...")
             if files:
                 print(f"  📎 Attaching evidence: {os.path.basename(evidence_path)}")
 
@@ -312,7 +348,9 @@ class SustainedDetectionTracker:
     EVIDENCE_VIDEO_DURATION = 5  # seconds of video evidence to capture
     API_COOLDOWN = 30  # don't re-send API for same threat within this window
 
-    def __init__(self):
+    def __init__(self, camera_id=None, target_area="306"):
+        self.camera_id = camera_id
+        self.target_area = target_area
         # Violence tracking
         self.violence_start = None  # when continuous violence started
         self.violence_triggered = False
@@ -395,7 +433,9 @@ class SustainedDetectionTracker:
             evidence_type="image",
             people_count=people_count,
             fire_regions=fire_regions,
-            sustained_sec=sustained
+            sustained_sec=sustained,
+            camera_id=self.camera_id,
+            target_area=self.target_area,
         )
 
         # 2) Start 5-second evidence video
@@ -435,10 +475,22 @@ class SustainedDetectionTracker:
             self.evidence_writer.release()
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="CrisisGuard Combined Threat Detection")
+    parser.add_argument("--camera-id", default=None, help="Mapped camera ID from CrisisGuard /cameras layout")
+    parser.add_argument("--source", default=None, help="Camera index (e.g. 0, 1) or video/RTSP URL")
+    parser.add_argument("--target-area", default="306", help="Fallback area name if camera-id is omitted")
+    parser.add_argument("--push-stream", action="store_true", help="Push live annotated frames to /api/cameras/:id/frame")
+    parser.add_argument("--loop", action="store_true", help="Loop video file when source is a video file")
+    parser.add_argument("--headless", action="store_true", help="Run without OpenCV GUI window")
+    return parser.parse_args()
+
+
 # ============================================
 # COMBINED DETECTION SYSTEM
 # ============================================
 def main():
+    args = parse_args()
     print("=" * 70)
     print("   🔥🛡️  COMBINED THREAT DETECTION SYSTEM  🛡️🔥")
     print("=" * 70)
@@ -454,19 +506,25 @@ def main():
     # Load both models
     violence_detector = ViolenceDetector()
     fire_detector = FireDetector()
-    tracker = SustainedDetectionTracker()
+    tracker = SustainedDetectionTracker(camera_id=args.camera_id, target_area=args.target_area)
 
     print()
     print("=" * 70)
     print("  ✅ Both models loaded successfully!")
     print(f"  📡 CrisisGuard API: {CRISIS_API_URL}")
+    if args.camera_id:
+        print(f"  📹 Mapped Camera ID: {args.camera_id} (Stream Push: {'ON' if args.push_stream else 'OFF'})")
     print(f"  ⏱️  Sustained threshold: {tracker.SUSTAINED_THRESHOLD}s")
     print("=" * 70)
 
-    # Open camera (same as violence/main.py - tries camera index 1 first)
-    cap = cv2.VideoCapture(1)
-    if not cap.isOpened():
-        cap = cv2.VideoCapture(0)
+    # Open camera or video source
+    if args.source is not None:
+        src = int(args.source) if str(args.source).isdigit() else args.source
+        cap = cv2.VideoCapture(src)
+    else:
+        cap = cv2.VideoCapture(1)
+        if not cap.isOpened():
+            cap = cv2.VideoCapture(0)
     if not cap.isOpened():
         print("❌ Cannot access camera!")
         return
@@ -493,6 +551,7 @@ def main():
     violence_alert_end = 0
     fire_alert_end = 0
     last_beep = 0
+    last_frame_push = 0
     recording = False
     video_writer = None
     record_start_time = 0
@@ -505,9 +564,12 @@ def main():
     while True:
         ret, frame = cap.read()
         if not ret:
+            if args.loop and args.source and not str(args.source).isdigit():
+                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                continue
             break
 
-        frame = cv2.flip(frame, 1)
+        frame = cv2.flip(frame, 1) if args.source is None or str(args.source).isdigit() else cv2.resize(frame, (640, 480))
         h, w = frame.shape[:2]
         current_time = time.time()
 
@@ -718,11 +780,19 @@ def main():
         if recording:
             cv2.circle(frame, (w - 20, h - 15), 6, (0, 0, 255), -1)
 
+        # ── Push live frame to CrisisGuard /cameras tile ──
+        if args.push_stream and args.camera_id and (current_time - last_frame_push >= 0.18):
+            push_frame_to_dashboard(
+                args.camera_id, frame, is_fire, is_violence, fire_conf, violence_conf, fps
+            )
+            last_frame_push = current_time
+
         # ── Show frame ───────────────────────────────────
-        cv2.imshow("Combined Threat Detection - Violence + Fire", frame)
+        if not args.headless:
+            cv2.imshow(f"Combined Threat Detection ({args.camera_id or 'Default'})", frame)
 
         # ── Handle keys ──────────────────────────────────
-        key = cv2.waitKey(1) & 0xFF
+        key = (cv2.waitKey(1) & 0xFF) if not args.headless else 255
         if key == ord('q'):
             break
         elif key == ord('s'):

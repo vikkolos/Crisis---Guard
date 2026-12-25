@@ -324,53 +324,65 @@ def draw_overlay(img: Image.Image,
         r = 5
         draw.ellipse([x-r, y-r, x+r, y+r], fill=(249, 115, 22, 230))
 
-    # ── Blocked zone markers ──────────────────────────────────────
+    # ── Blocked zone markers (X marks) ────────────────────────────
     for bx, by in (blocked_pxs or []):
-        r = 20
+        r = 22
         draw.ellipse([bx-r, by-r, bx+r, by+r],
-                     fill=(239, 68, 68, 50), outline=(239, 68, 68, 200), width=2)
-        draw.line([bx-13, by-13, bx+13, by+13], fill=(239, 68, 68, 220), width=3)
-        draw.line([bx+13, by-13, bx-13, by+13], fill=(239, 68, 68, 220), width=3)
+                     fill=(239, 68, 68, 85), outline=(239, 68, 68, 240), width=3)
+        draw.line([bx-14, by-14, bx+14, by+14], fill=(254, 202, 202, 255), width=3)
+        draw.line([bx+14, by-14, bx-14, by+14], fill=(254, 202, 202, 255), width=3)
 
-    # ── Room marker (blue) ────────────────────────────────────────
+    # ── Room marker (blue or amber if shelter-in-place) ───────────
     rx, ry = room_px
-    draw.ellipse([rx-25, ry-25, rx+25, ry+25],
-                 fill=(59, 130, 246, 40), outline=(59, 130, 246, 160), width=2)
+    is_trapped = not path_px
+    r_fill = (245, 158, 11, 235) if is_trapped else (59, 130, 246, 230)
+    r_ring = (245, 158, 11, 190) if is_trapped else (59, 130, 246, 160)
+    draw.ellipse([rx-26, ry-26, rx+26, ry+26],
+                 fill=(245, 158, 11, 55) if is_trapped else (59, 130, 246, 40),
+                 outline=r_ring, width=3 if is_trapped else 2)
     draw.ellipse([rx-15, ry-15, rx+15, ry+15],
-                 fill=(59, 130, 246, 230), outline=(255, 255, 255, 200), width=2)
-    # Label pill above room
-    txt  = f"Room {room_label}"
+                 fill=r_fill, outline=(255, 255, 255, 220), width=2)
+    txt  = f"STAY IN Room {room_label}" if is_trapped else f"Room {room_label}"
     tw   = len(txt) * 7 + 16
-    lx, ly = rx - tw // 2, ry - 44
+    lx, ly = max(6, rx - tw // 2), max(6, ry - 44)
     draw.rounded_rectangle([lx, ly, lx+tw, ly+20], radius=5,
-                            fill=(30, 58, 138, 215), outline=(59, 130, 246, 210))
-    draw.text((lx + 8, ly + 3), txt, fill=(191, 219, 254, 255))
+                            fill=(120, 53, 15, 235) if is_trapped else (30, 58, 138, 215),
+                            outline=(245, 158, 11, 240) if is_trapped else (59, 130, 246, 210))
+    draw.text((lx + 8, ly + 3), txt, fill=(254, 243, 199, 255) if is_trapped else (191, 219, 254, 255))
 
-    # ── Exit marker (green) ───────────────────────────────────────
-    ex, ey = exit_px
-    draw.ellipse([ex-27, ey-27, ex+27, ey+27],
-                 fill=(16, 185, 129, 40), outline=(16, 185, 129, 160), width=2)
-    draw.ellipse([ex-17, ey-17, ex+17, ey+17],
-                 fill=(16, 185, 129, 220), outline=(255, 255, 255, 200), width=2)
-    draw.text((ex - 14, ey - 7), "EXIT", fill=(255, 255, 255, 245))
-    # Label pill below exit
-    el   = exit_label[:22]
-    etw  = len(el) * 7 + 16
-    elx  = ex - etw // 2
-    ely  = ey + 30
-    draw.rounded_rectangle([elx, ely, elx+etw, ely+20], radius=5,
-                            fill=(6, 78, 59, 215), outline=(16, 185, 129, 210))
-    draw.text((elx + 8, ely + 3), el, fill=(167, 243, 208, 255))
+    # ── Exit marker (green, skipped if trapped with no reachable exit) ──
+    if exit_px:
+        ex, ey = exit_px
+        draw.ellipse([ex-27, ey-27, ex+27, ey+27],
+                     fill=(16, 185, 129, 40), outline=(16, 185, 129, 160), width=2)
+        draw.ellipse([ex-17, ey-17, ex+17, ey+17],
+                     fill=(16, 185, 129, 220), outline=(255, 255, 255, 200), width=2)
+        draw.text((ex - 14, ey - 7), "EXIT", fill=(255, 255, 255, 245))
+        el   = exit_label[:22]
+        etw  = len(el) * 7 + 16
+        elx  = max(6, ex - etw // 2)
+        ely  = ey + 30
+        draw.rounded_rectangle([elx, ely, elx+etw, ely+20], radius=5,
+                                fill=(6, 78, 59, 215), outline=(16, 185, 129, 210))
+        draw.text((elx + 8, ely + 3), el, fill=(167, 243, 208, 255))
 
     # ── Legend (top-left corner) ──────────────────────────────────
-    draw.rounded_rectangle([10, 10, 230, 100], radius=8,
-                            fill=(8, 12, 28, 215), outline=(30, 58, 100, 200))
-    draw.line([22, 32, 62, 32], fill=(239, 68, 68, 230), width=4)
-    draw.text((68, 25),  "Evacuation path",     fill=(252, 165, 165, 255))
-    draw.ellipse([15, 48, 29, 62], fill=(59,  130, 246, 230))
-    draw.text((35, 44),  "Your room location",  fill=(147, 197, 253, 255))
-    draw.ellipse([15, 70, 29, 84], fill=(16,  185, 129, 230))
-    draw.text((35, 66),  "Emergency exit",      fill=(110, 231, 183, 255))
+    draw.rounded_rectangle([10, 10, 245, 102], radius=8,
+                            fill=(8, 12, 28, 225), outline=(30, 58, 100, 200))
+    if is_trapped:
+        draw.ellipse([15, 24, 29, 38], fill=(245, 158, 11, 235))
+        draw.text((35, 23),  "SHELTER IN PLACE",     fill=(253, 224, 71, 255))
+        draw.line([16, 49, 28, 61], fill=(239, 68, 68, 240), width=3)
+        draw.line([28, 49, 16, 61], fill=(239, 68, 68, 240), width=3)
+        draw.text((35, 48),  "Danger / Blocked path", fill=(252, 165, 165, 255))
+        draw.text((18, 72),  "All safe exits cut off", fill=(203, 213, 225, 255))
+    else:
+        draw.line([22, 32, 62, 32], fill=(239, 68, 68, 230), width=4)
+        draw.text((68, 25),  "Evacuation path",     fill=(252, 165, 165, 255))
+        draw.ellipse([15, 48, 29, 62], fill=(59,  130, 246, 230))
+        draw.text((35, 44),  "Your room location",  fill=(147, 197, 253, 255))
+        draw.ellipse([15, 70, 29, 84], fill=(16,  185, 129, 230))
+        draw.text((35, 66),  "Emergency exit",      fill=(110, 231, 183, 255))
 
     return out.convert("RGB")
 
@@ -408,10 +420,9 @@ def analyze(payload: dict) -> dict:
                     "error": f"Room '{target_room_id}' not found in rooms list"}
 
         avail_exits = [e for e in exits if e["id"] not in blocked_ids]
-        if not avail_exits:
-            avail_exits = exits  # all blocked? treat as unblocked for safety
+        room_px = (int(src_room["cx"]), int(src_room["cy"]))
 
-        # ── Build walkability grid ────────────────────────────────
+        # ── Build walkability grid & stamp physical danger obstacles ──
         grid   = build_walkability_grid(img, resolution)
         GH, GW = grid.shape
 
@@ -423,6 +434,67 @@ def analyze(payload: dict) -> dict:
             return (gc * resolution + resolution // 2,
                     gr * resolution + resolution // 2)
 
+        danger_points = payload.get("dangerPoints", []) or []
+        blocked_pxs = []
+
+        # Stamp blocked exits AND any corridor/room danger coordinates as impassable hazard zones
+        for ex_b in exits:
+            if ex_b["id"] in blocked_ids:
+                bx, by = int(ex_b["cx"]), int(ex_b["cy"])
+                blocked_pxs.append((bx, by))
+                bgr, bgc = px2g(bx, by)
+                rad = max(4, int(24 / resolution))
+                r0, r1 = max(0, bgr - rad), min(GH, bgr + rad + 1)
+                c0, c1 = max(0, bgc - rad), min(GW, bgc + rad + 1)
+                grid[r0:r1, c0:c1] = 1
+
+        for dp in danger_points:
+            # Exact camera FOV cone danger stamping when camera geometry is provided
+            if "camX" in dp and "camY" in dp:
+                cx_px = float(dp["camX"]) * W
+                cy_px = float(dp["camY"]) * H
+                dir_deg = float(dp.get("directionDeg", 0))
+                # Include a 10° lateral heat/smoke safety margin around the camera FOV cone
+                fov_half = float(dp.get("fovDeg", 70)) / 2.0 + 10.0
+                rng_px = max(float(dp.get("rangePct", 0.22)) * max(W, H), max(W, H) * 0.14)
+                bx = int(cx_px + rng_px * 0.55 * math.cos(math.radians(dir_deg)))
+                by = int(cy_px + rng_px * 0.55 * math.sin(math.radians(dir_deg)))
+                blocked_pxs.append((bx, by))
+
+                min_c = max(0, int((min(cx_px, cx_px - rng_px) / resolution)))
+                max_c = min(GW - 1, int((max(cx_px, cx_px + rng_px) / resolution)))
+                min_r = max(0, int((min(cy_px, cy_px - rng_px) / resolution)))
+                max_r = min(GH - 1, int((max(cy_px, cy_px + rng_px) / resolution)))
+                for rr in range(min_r, max_r + 1):
+                    py_cell = rr * resolution + resolution * 0.5
+                    for cc in range(min_c, max_c + 1):
+                        px_cell = cc * resolution + resolution * 0.5
+                        dist = math.hypot(px_cell - cx_px, py_cell - cy_px)
+                        if dist <= rng_px:
+                            ang = math.degrees(math.atan2(py_cell - cy_px, px_cell - cx_px))
+                            diff = abs((ang - dir_deg + 180) % 360 - 180)
+                            if diff <= fov_half or dist <= max(18.0, resolution * 3):
+                                grid[rr, cc] = 1
+                continue
+
+            dx = dp.get("x") if "x" in dp else dp.get("cx")
+            dy = dp.get("y") if "y" in dp else dp.get("cy")
+            if dx is None or dy is None:
+                continue
+            bx = int(dx * W) if isinstance(dx, float) and 0 <= dx <= 1.0 else int(dx)
+            by = int(dy * H) if isinstance(dy, float) and 0 <= dy <= 1.0 else int(dy)
+            if "radiusPct" in dp and dp["radiusPct"]:
+                rad_px = int(float(dp["radiusPct"]) * max(W, H))
+            else:
+                rad_px = int(dp.get("radiusPx", max(28, int(min(W, H) * 0.08))))
+            blocked_pxs.append((bx, by))
+            bgr, bgc = px2g(bx, by)
+            rad = max(4, int(rad_px / resolution))
+            for rr in range(max(0, bgr - rad), min(GH, bgr + rad + 1)):
+                for cc in range(max(0, bgc - rad), min(GW, bgc + rad + 1)):
+                    if (rr - bgr) ** 2 + (cc - bgc) ** 2 <= rad ** 2:
+                        grid[rr, cc] = 1
+
         # ── Find door-proxy entry for source room ─────────────────
         src_proxy = find_door_proxy(
             grid,
@@ -431,8 +503,36 @@ def analyze(payload: dict) -> dict:
             resolution, (W, H),
         )
 
+        # If every exit is blocked, no safe exit exists → Shelter in Place immediately
+        if not avail_exits:
+            overlay = draw_overlay(
+                img, [], room_px, None,
+                src_room.get("roomNumber", "?"),
+                "Blocked", blocked_pxs
+            )
+            return {
+                "success": True,
+                "trapped": True,
+                "shelterInPlace": True,
+                "trappedReason": "All emergency exits from your area are currently blocked by active hazards.",
+                "pathSmoothed": [],
+                "totalDistPx": 0,
+                "totalDistM": 0,
+                "roomPixel": list(room_px),
+                "exitPixel": None,
+                "exitLabel": "NONE — SHELTER IN PLACE",
+                "exitId": None,
+                "overlayImageB64": encode_image(overlay),
+                "walkGridB64": render_walk_grid(grid, [], W, H),
+                "imageWidth": W,
+                "imageHeight": H,
+                "gridResolution": resolution,
+                "gridShape": [GH, GW],
+                "pathNodeCount": 0,
+                "error": None,
+            }
+
         # ── Path to each available exit — keep shortest ───────────
-        # Order: preferred exit first if requested
         if target_exit_id:
             ordered_exits = (
                 [e for e in avail_exits if e["id"] == target_exit_id]
@@ -452,7 +552,6 @@ def analyze(payload: dict) -> dict:
                 int(ex_node["cx"]), int(ex_node["cy"]),
                 resolution, (W, H),
             )
-            # If exit center is already walkable, use it directly
             gr_ex, gc_ex = px2g(int(ex_node["cx"]), int(ex_node["cy"]))
             if grid[gr_ex, gc_ex] == 0:
                 ex_proxy = (gr_ex, gc_ex)
@@ -472,13 +571,38 @@ def analyze(payload: dict) -> dict:
                 best_exit = ex_node
 
         if not best_path:
+            # Distinguishes hazard-cut-off vs structural wall isolation; both mean STAY WHERE YOU ARE safely
+            has_hazards = len(blocked_ids) > 0 or len(danger_points) > 0
+            reason = (
+                "Your only available exit route passes through an active danger zone."
+                if has_hazards
+                else "No unobstructed corridor path to a safe exit could be verified from this room."
+            )
+            overlay = draw_overlay(
+                img, [], room_px, None,
+                src_room.get("roomNumber", "?"),
+                "Blocked", blocked_pxs
+            )
             return {
-                "success": False,
-                "error": (
-                    "No walkable path found from room to any exit. "
-                    "Ensure rooms and exits are connected through corridors "
-                    "(light-coloured areas). Walls darker than gray-80 are obstacles."
-                ),
+                "success": True,
+                "trapped": True,
+                "shelterInPlace": True,
+                "trappedReason": reason,
+                "pathSmoothed": [],
+                "totalDistPx": 0,
+                "totalDistM": 0,
+                "roomPixel": list(room_px),
+                "exitPixel": None,
+                "exitLabel": "NONE — SHELTER IN PLACE",
+                "exitId": None,
+                "overlayImageB64": encode_image(overlay),
+                "walkGridB64": render_walk_grid(grid, [], W, H),
+                "imageWidth": W,
+                "imageHeight": H,
+                "gridResolution": resolution,
+                "gridShape": [GH, GW],
+                "pathNodeCount": 0,
+                "error": None,
             }
 
         # ── Smooth path ───────────────────────────────────────────
@@ -487,7 +611,6 @@ def analyze(payload: dict) -> dict:
             smoothed = douglas_peucker(smoothed, eps=4.0)
 
         # ── Convert to pixel coords; pin exact detected positions ─
-        room_px = (int(src_room["cx"]), int(src_room["cy"]))
         exit_px = (int(best_exit["cx"]), int(best_exit["cy"]))
 
         path_px = (
@@ -502,11 +625,6 @@ def analyze(payload: dict) -> dict:
             for i in range(len(best_path)-1)
         ) * resolution
 
-        # ── Render overlay ────────────────────────────────────────
-        blocked_pxs = [
-            (int(e["cx"]), int(e["cy"]))
-            for e in exits if e["id"] in blocked_ids
-        ]
         overlay     = draw_overlay(img, path_px, room_px, exit_px,
                                    src_room.get("roomNumber", "?"),
                                    best_exit.get("label", "Exit"),
@@ -516,6 +634,8 @@ def analyze(payload: dict) -> dict:
 
         return {
             "success":         True,
+            "trapped":         False,
+            "shelterInPlace":  False,
             "pathSmoothed":    [[x, y] for x, y in path_px],
             "totalDistPx":     round(total_px, 1),
             "totalDistM":      round(total_px * 0.05, 1),

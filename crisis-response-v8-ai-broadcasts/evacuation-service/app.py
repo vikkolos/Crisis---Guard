@@ -13,8 +13,8 @@ from dotenv import load_dotenv
 from PIL import Image
 import io
 
-# Load environment variables
-load_dotenv()
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 # Setup logging
 logging.basicConfig(level=logging.INFO)
@@ -23,23 +23,23 @@ logger = logging.getLogger(__name__)
 app = Flask(__name__)
 CORS(app, resources={r"/api/*": {"origins": "*"}})
 
-UPLOAD_FOLDER = "uploads"
-CACHE_FOLDER = "cache"
+UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
+CACHE_FOLDER = os.path.join(BASE_DIR, "cache")
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(CACHE_FOLDER, exist_ok=True)
 
-FLOOR_PLANS_DB = "floor_plans.json"
+FLOOR_PLANS_DB = os.path.join(BASE_DIR, "floor_plans.json")
 
 # ============================================================
 # MODEL FALLBACK CHAIN
 # Tries models in order until one works
 # ============================================================
 GEMINI_MODELS = [
-    "gemini-2.0-flash",           # Fast, free tier
-    "gemini-2.5-flash",           # Best price-performance
-    "gemini-1.5-flash",           # Legacy stable
-    "gemini-2.0-flash-lite",      # Lightest option
-    "gemini-2.5-pro",             # Most capable
+    "gemini-2.5-flash",           # Active fast multimodal model
+    "gemini-2.5-pro",             # Most capable reasoning
+    "gemini-2.0-flash",           # Legacy fallback
+    "gemini-1.5-flash",           # Legacy fallback
+    "gemini-2.0-flash-lite",      # Lightest fallback
 ]
 
 # Configuration
@@ -460,52 +460,95 @@ def get_evacuation_route():
 
         exits_list = ", ".join([f"{e.get('name','?')} ({e.get('location','?')})" for e in analysis.get("exits", [])])
         zones_list = ", ".join([z.get("name", "?") for z in analysis.get("zones", [])])
+        rooms_list = ", ".join([f"{r.get('name','?')} ({r.get('location','?')})" for r in analysis.get("rooms", [])])
+        corridors_list = "; ".join(analysis.get("corridors", []))
         additional_context = f"\nAdditional info: {additional_info}" if additional_info else ""
 
-        prompt = f"""You are an expert emergency evacuation coordinator.
+        prompt = f"""You are an expert life-safety & emergency evacuation coordinator inspecting the attached floor plan image.
 
 EMERGENCY SITUATION:
 - Incident Type: {danger_type.upper()}
-- Danger Location: {danger_zone}
+- Danger / Blocked Area(s): {danger_zone}
 - Person's Current Location: {user_location}
 - Floor: {fp['floor_name']} (Floor {fp['floor_number']})
 {additional_context}
 
 KNOWN EXITS: {exits_list or "See floor plan"}
+ROOMS: {rooms_list or "See floor plan"}
+CORRIDORS: {corridors_list or "See floor plan"}
 ZONES: {zones_list or "See floor plan"}
 
 FLOOR LAYOUT SUMMARY:
 {analysis.get('layout_summary', 'See floor plan image')}
 
-Analyze the floor plan image and provide evacuation instructions. Respond with ONLY valid JSON:
+CRITICAL SAFETY DECISION RULE (CHECK CONNECTIVITY ON THE FLOOR PLAN IMAGE CAREFULLY):
+1. Trace every door/corridor leading from "{user_location}" toward all exits on the floor plan image.
+2. Check if at least ONE safe exit path exists that does NOT pass through, touch, or enter "{danger_zone}" (or adjacent smoke/hazard zone).
+3. IF there is ONLY ONE corridor/way out from "{user_location}" AND that route is blocked by or forces the occupant through "{danger_zone}" (OR if every reachable exit is blocked by "{danger_zone}"):
+   - You MUST set "can_evacuate": false and "status": "SHELTER_IN_PLACE".
+   - Do NOT tell the occupant to walk through the fire/danger!
+   - Instruct the occupant clearly to STAY WHERE THEY ARE inside "{user_location}", seal the room against the hazard, and provide 5-7 concrete, actionable "shelter_in_place_measures" tailored to "{danger_type}".
+4. Otherwise (when a safe path avoiding "{danger_zone}" exists):
+   - Set "can_evacuate": true and "status": "EVACUATE".
+   - Give exact, room-specific turn-by-turn steps tailored to "{user_location}" and avoiding "{danger_zone}".
+
+Respond with ONLY valid JSON (no markdown fences):
 {{
+  "can_evacuate": true,
+  "status": "EVACUATE",
+  "blocked_reason": null,
   "primary_route": {{
     "steps": ["Step 1: Immediately...", "Step 2: Turn...", "Step 3: Proceed..."],
-    "exit_used": "Exit name",
-    "estimated_time": "X minutes",
-    "distance": "approx X meters"
+    "exit_used": "Safe Exit name (or 'NONE — SHELTER IN PLACE' when trapped)",
+    "estimated_time": "X minutes (or 'Stay Put' when trapped)",
+    "distance": "approx X meters (or '0m' when trapped)"
   }},
   "alternate_route": {{
     "steps": ["Step 1: ...", "Step 2: ..."],
-    "exit_used": "Alternate exit name",
+    "exit_used": "Alternate exit name (empty steps [] when trapped)",
     "estimated_time": "X minutes",
     "distance": "approx X meters"
   }},
-  "danger_zone_assessment": "Brief assessment of the danger area and spread risk",
-  "zones_to_avoid": ["Zone 1", "Zone 2"],
+  "shelter_in_place_measures": [
+    "Keep the door closed and feel it with the back of your hand before ever touching the handle.",
+    "Seal gaps around doors and air vents with wet towels, clothing, or duct tape.",
+    "Turn off any AC, heater, or ventilation fans to stop smoke circulation.",
+    "Stay low to the floor where the air is cleaner if smoke enters.",
+    "Move toward an exterior window (do not jump), signal rescuers with a flashlight or bright cloth, and call emergency services with your exact room location."
+  ],
+  "danger_zone_assessment": "Clear assessment of the hazard at {danger_zone}, whether exits from {user_location} remain passable or cut off, and why.",
+  "zones_to_avoid": ["{danger_zone}"],
   "safety_tips": [
     "Stay low to avoid smoke",
     "Do not use elevators",
     "Close doors behind you",
-    "Proceed to assembly point"
+    "Follow emergency responder instructions"
   ],
-  "assembly_point": "Description of where to gather after evacuation",
-  "urgency_level": "HIGH",
-  "voice_announcement": "ATTENTION: Emergency {danger_type} alert. All occupants near {user_location} must evacuate immediately using the nearest exit. Do not use elevators. Proceed to the designated assembly point."
+  "assembly_point": "Designated safe assembly area (or 'Remain sealed inside {user_location} until rescued by responders' if trapped)",
+  "urgency_level": "CRITICAL",
+  "voice_announcement": "Clear spoken announcement matching EVACUATE or STAY WHERE YOU ARE / SHELTER IN PLACE status."
 }}"""
 
         response_text, model_used = call_gemini_with_fallback(prompt, img_data)
         route = extract_json_from_text(response_text)
+
+        # Normalize trapped / shelter-in-place flags deterministically
+        can_evac = route.get("can_evacuate")
+        status_str = str(route.get("status", "")).upper()
+        if can_evac is False or "SHELTER" in status_str or "TRAPPED" in status_str or "STAY" in status_str:
+            route["can_evacuate"] = False
+            route["status"] = "SHELTER_IN_PLACE"
+            if not route.get("shelter_in_place_measures"):
+                route["shelter_in_place_measures"] = [
+                    f"STAY INSIDE {user_location} — the only exit path crosses {danger_zone}.",
+                    "Keep all doors closed; place wet towels or clothing tightly along door cracks and vents.",
+                    "Shut off HVAC, fans, or air conditioning immediately.",
+                    "Stay low below any smoke layer and breathe through a damp cloth if needed.",
+                    "Signal rescuers from a window using a phone flashlight or bright cloth and call 100 / 112 with your exact room number.",
+                ]
+        else:
+            route["can_evacuate"] = True
+            route["status"] = "EVACUATE"
 
     except FileNotFoundError:
         return jsonify({
@@ -568,7 +611,7 @@ if __name__ == "__main__":
 
     try:
         api_key = get_api_key()
-        print(f"[OK] GEMINI_API_KEY found: {api_key[:8]}...{api_key[-4:]}")
+        print(f"[OK] GEMINI_API_KEY found: {api_key}")
     except Exception as e:
         print(f"[ERROR] {e}")
         print("\nCreate a .env file with: GEMINI_API_KEY=your_key_here")

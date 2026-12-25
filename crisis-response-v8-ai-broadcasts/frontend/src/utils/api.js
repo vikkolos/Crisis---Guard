@@ -76,4 +76,24 @@ export const evacuationApi = {
   getGuestInstructions: (data) => api.post('/evacuation/guest-instructions', data),
 };
 
+export const cameraApi = {
+  getLayouts: () => api.get('/cameras/layouts'),
+  uploadLayout: (formData) => api.post('/cameras/layouts', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  }),
+  deleteLayout: (id) => api.delete(`/cameras/layouts/${id}`),
+  list: (layout_id) => api.get('/cameras', { params: layout_id ? { layout_id } : {} }),
+  create: (data) => api.post('/cameras', data),
+  update: (id, data) => api.patch(`/cameras/${id}`, data),
+  remove: (id) => api.delete(`/cameras/${id}`),
+  uploadMedia: (formData) => api.post('/cameras/media', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  }),
+  triggerDetection: (id, data) => api.post(`/cameras/${id}/detect`, data),
+  yoloStatus: () => api.get('/cameras/yolo/status'),
+  yoloInfer: (id, frameBase64) => api.post(`/cameras/${id}/yolo-infer`, { frameBase64 }),
+  clearDanger: (id) => api.post(`/cameras/${id}/clear-danger`),
+  dangerZones: (layout_id) => api.get('/cameras/danger-zones', { params: layout_id ? { layout_id } : {} }),
+};
+
 export default api;

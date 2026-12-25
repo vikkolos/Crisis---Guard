@@ -20,6 +20,7 @@ import {
   Waves, Globe, Shield, X, ChevronRight, Mic
 } from 'lucide-react';
 import { useSocketStore } from '../../store';
+import { cameraApi } from '../../utils/api';
 
 // ── Flask backend via Vite proxy ──────────────────────────────────────────────
 const FLASK = axios.create({ baseURL: '/evacuation-api', timeout: 120000 });
@@ -66,6 +67,27 @@ export default function EvacuationServicePanel() {
   const [dangerZone, setDangerZone] = useState('');
   const [dangerType, setDangerType] = useState('fire');
   const [additionalInfo, setAdditionalInfo] = useState('');
+  const [camDangerZones, setCamDangerZones] = useState([]);
+
+  useEffect(() => {
+    cameraApi.dangerZones().then((d) => setCamDangerZones(d.dangerZones || [])).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!socket) return;
+    const onMark = ({ dangerZone: dz }) => {
+      if (dz) setCamDangerZones((prev) => [dz, ...prev.filter((x) => x.camera_id !== dz.camera_id)]);
+    };
+    const onClear = ({ cameraId }) => {
+      setCamDangerZones((prev) => prev.filter((x) => x.camera_id !== cameraId));
+    };
+    socket.on('camera:danger_marked', onMark);
+    socket.on('camera:danger_cleared', onClear);
+    return () => {
+      socket.off('camera:danger_marked', onMark);
+      socket.off('camera:danger_cleared', onClear);
+    };
+  }, [socket]);
 
   // Upload form
   const [uploadFile, setUploadFile] = useState(null);
@@ -366,6 +388,23 @@ export default function EvacuationServicePanel() {
                     style={{ background: '#0f1623', border: '1px solid #1e2d45' }}
                     placeholder="e.g. Kitchen, East Stairwell"
                     value={dangerZone} onChange={e => setDangerZone(e.target.value)} />
+                  {camDangerZones.length > 0 && (
+                    <div className="flex flex-wrap gap-1 mt-1.5">
+                      {camDangerZones.map((dz) => (
+                        <button
+                          key={dz.id}
+                          type="button"
+                          onClick={() => {
+                            setDangerZone(dz.area_name);
+                            setDangerType(dz.threat_type === 'violence' ? 'security' : dz.threat_type);
+                          }}
+                          className="text-[10px] px-2 py-0.5 rounded bg-red-500/15 border border-red-500/40 text-red-300 hover:bg-red-500/30"
+                        >
+                          📹 {dz.area_name} ({dz.threat_type})
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -442,17 +481,32 @@ export default function EvacuationServicePanel() {
             )}
 
             {/* Route result */}
-            {route && (
+            {route && (() => {
+              const isTrapped = route.can_evacuate === false || String(route.status || '').toUpperCase() === 'SHELTER_IN_PLACE';
+              const shelterMeasures = route.shelter_in_place_measures || [];
+              return (
               <>
-                <div className="rounded-xl p-4 mb-4" style={{ background: '#0f1623', border: '1px solid #1e2d45' }}>
+                <div className="rounded-xl p-4 mb-4"
+                  style={{
+                    background: isTrapped ? '#1c1206' : '#0f1623',
+                    border: `1.5px solid ${isTrapped ? 'rgba(245,158,11,0.55)' : '#1e2d45'}`,
+                  }}>
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-2">
-                      <CheckCircle size={16} className="text-emerald-400" />
-                      <span className="text-sm font-bold text-white">Evacuation Route</span>
+                      {isTrapped
+                        ? <AlertTriangle size={16} className="text-amber-400 animate-pulse" />
+                        : <CheckCircle size={16} className="text-emerald-400" />}
+                      <span className="text-sm font-bold text-white">
+                        {isTrapped ? '🛑 STAY WHERE YOU ARE — SHELTER IN PLACE' : 'Evacuation Route'}
+                      </span>
                     </div>
                     <span className="text-xs font-mono px-2 py-0.5 rounded-full"
-                      style={{ background: 'rgba(239,68,68,0.2)', color: '#f87171', border: '1px solid rgba(239,68,68,0.3)' }}>
-                      ● {route.urgency_level || 'HIGH'} URGENCY
+                      style={{
+                        background: isTrapped ? 'rgba(245,158,11,0.2)' : 'rgba(239,68,68,0.2)',
+                        color: isTrapped ? '#fbbf24' : '#f87171',
+                        border: `1px solid ${isTrapped ? 'rgba(245,158,11,0.45)' : 'rgba(239,68,68,0.3)'}`,
+                      }}>
+                      ● {isTrapped ? 'TRAPPED / NO SAFE EXIT' : `${route.urgency_level || 'HIGH'} URGENCY`}
                     </span>
                   </div>
 
@@ -461,8 +515,8 @@ export default function EvacuationServicePanel() {
                     {[
                       { label: `🚨 ${dangerType.toUpperCase()} in ${dangerZone}`, color: 'red' },
                       { label: `📍 From: ${userLocation}`, color: 'blue' },
-                      { label: `🚪 Exit: ${route.primary_route?.exit_used}`, color: 'green' },
-                      { label: `⏱ ${route.primary_route?.estimated_time}`, color: 'amber' },
+                      { label: isTrapped ? '🛑 Exit: Blocked — Stay Put' : `🚪 Exit: ${route.primary_route?.exit_used}`, color: isTrapped ? 'amber' : 'green' },
+                      { label: `⏱ ${route.primary_route?.estimated_time || (isTrapped ? 'Shelter Now' : '')}`, color: 'amber' },
                     ].map((t, i) => (
                       <span key={i} className="text-xs px-2 py-0.5 rounded-full font-mono"
                         style={{
@@ -483,41 +537,58 @@ export default function EvacuationServicePanel() {
                     </div>
                   )}
 
-                  {/* Routes */}
-                  <div className="grid grid-cols-2 gap-3 mb-3">
-                    {/* Primary */}
-                    <div className="rounded-lg p-3" style={{ background: '#060a10', border: '1px solid rgba(16,185,129,0.3)' }}>
-                      <div className="text-xs font-mono text-emerald-400 mb-2 tracking-widest">✅ PRIMARY ROUTE</div>
-                      <ol className="space-y-1.5">
-                        {route.primary_route?.steps?.map((step, i) => (
-                          <li key={i} className="flex gap-2 text-xs text-slate-300">
-                            <span className="w-4 h-4 rounded-full flex items-center justify-center text-xs shrink-0 mt-0.5 font-mono"
-                              style={{ background: 'rgba(16,185,129,0.15)', color: '#10b981' }}>{i + 1}</span>
-                            {step}
+                  {isTrapped ? (
+                    <div className="rounded-lg p-3.5 mb-3" style={{ background: '#0c0802', border: '1px solid rgba(245,158,11,0.45)' }}>
+                      <div className="text-xs font-mono text-amber-400 mb-2 tracking-wider font-bold">
+                        🛑 ALL SAFE EGRESS BLOCKED — FOLLOW THESE SAFETY MEASURES IMMEDIATELY
+                      </div>
+                      <ol className="space-y-2">
+                        {shelterMeasures.map((m, i) => (
+                          <li key={i} className="flex gap-2.5 text-xs text-amber-100 leading-relaxed">
+                            <span className="w-5 h-5 rounded-full flex items-center justify-center text-xs shrink-0 font-bold"
+                              style={{ background: 'rgba(245,158,11,0.2)', color: '#fbbf24' }}>{i + 1}</span>
+                            <span>{m}</span>
                           </li>
                         ))}
                       </ol>
                     </div>
+                  ) : (
+                    /* Routes */
+                    <div className="grid grid-cols-2 gap-3 mb-3">
+                      {/* Primary */}
+                      <div className="rounded-lg p-3" style={{ background: '#060a10', border: '1px solid rgba(16,185,129,0.3)' }}>
+                        <div className="text-xs font-mono text-emerald-400 mb-2 tracking-widest">✅ PRIMARY ROUTE</div>
+                        <ol className="space-y-1.5">
+                          {route.primary_route?.steps?.map((step, i) => (
+                            <li key={i} className="flex gap-2 text-xs text-slate-300">
+                              <span className="w-4 h-4 rounded-full flex items-center justify-center text-xs shrink-0 mt-0.5 font-mono"
+                                style={{ background: 'rgba(16,185,129,0.15)', color: '#10b981' }}>{i + 1}</span>
+                              {step}
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
 
-                    {/* Alternate */}
-                    <div className="rounded-lg p-3" style={{ background: '#060a10', border: '1px solid rgba(245,158,11,0.3)' }}>
-                      <div className="text-xs font-mono text-amber-400 mb-2 tracking-widest">⚠️ ALTERNATE ROUTE</div>
-                      <ol className="space-y-1.5">
-                        {route.alternate_route?.steps?.map((step, i) => (
-                          <li key={i} className="flex gap-2 text-xs text-slate-300">
-                            <span className="w-4 h-4 rounded-full flex items-center justify-center text-xs shrink-0 mt-0.5 font-mono"
-                              style={{ background: 'rgba(245,158,11,0.15)', color: '#f59e0b' }}>{i + 1}</span>
-                            {step}
-                          </li>
-                        ))}
-                      </ol>
-                      {route.alternate_route?.exit_used && (
-                        <div className="text-xs mt-2 font-mono" style={{ color: '#f59e0b' }}>
-                          Alt exit: {route.alternate_route.exit_used}
-                        </div>
-                      )}
+                      {/* Alternate */}
+                      <div className="rounded-lg p-3" style={{ background: '#060a10', border: '1px solid rgba(245,158,11,0.3)' }}>
+                        <div className="text-xs font-mono text-amber-400 mb-2 tracking-widest">⚠️ ALTERNATE ROUTE</div>
+                        <ol className="space-y-1.5">
+                          {route.alternate_route?.steps?.map((step, i) => (
+                            <li key={i} className="flex gap-2 text-xs text-slate-300">
+                              <span className="w-4 h-4 rounded-full flex items-center justify-center text-xs shrink-0 mt-0.5 font-mono"
+                                style={{ background: 'rgba(245,158,11,0.15)', color: '#f59e0b' }}>{i + 1}</span>
+                              {step}
+                            </li>
+                          ))}
+                        </ol>
+                        {route.alternate_route?.exit_used && (
+                          <div className="text-xs mt-2 font-mono" style={{ color: '#f59e0b' }}>
+                            Alt exit: {route.alternate_route.exit_used}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   {/* Safety tips */}
                   {route.safety_tips?.length > 0 && (
@@ -565,7 +636,8 @@ export default function EvacuationServicePanel() {
                   </div>
                 )}
               </>
-            )}
+              );
+            })()}
 
             {!selectedFloor && !route && (
               <div className="flex flex-col items-center justify-center py-16 text-center">

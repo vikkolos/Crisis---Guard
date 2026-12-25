@@ -26,18 +26,20 @@ const express   = require('express');
 const router    = express.Router();
 const { spawn } = require('child_process');
 const path      = require('path');
+const { all }   = require('../models/database');
 const { authMiddleware } = require('../middleware/auth');
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
 const ANALYZER_PY = path.join(__dirname, '..', 'spatial_analyzer.py');
+const PYTHON_BIN  = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
 
 /* ─── Model fallback chain — tries each until one works ──────────────────── */
 const GEMINI_MODELS = [
-  'gemini-2.0-flash',
   'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-2.0-flash',
   'gemini-1.5-flash',
   'gemini-2.0-flash-lite',
-  'gemini-2.5-pro',
 ];
 const MAX_RETRIES = 2;
 
@@ -148,7 +150,7 @@ function normalizeRoom(r) {
 /* ─── Python spatial analyzer ────────────────────────────────────────────── */
 function runSpatialAnalyzer(payload) {
   return new Promise((resolve, reject) => {
-    const proc = spawn('python3', [ANALYZER_PY], { timeout: 120000 });
+    const proc = spawn(PYTHON_BIN, [ANALYZER_PY], { timeout: 120000 });
     let stdout = '', stderr = '';
     proc.stdout.on('data', c => { stdout += c; });
     proc.stderr.on('data', c => { stderr += c; });
@@ -362,10 +364,248 @@ function buildCompatBlueprint(spatialData, imageBase64, mediaType) {
   };
 }
 
+/* ─── Active Camera + Blueprint Danger Helpers ───────────────────────────── */
+function getActiveCameraDangers() {
+  try {
+    return all("SELECT * FROM camera_danger_zones WHERE status='active' ORDER BY created_at DESC") || [];
+  } catch {
+    return [];
+  }
+}
+
+function mergeDangerSources(callerDangers = [], blueprintDangers = [], incidentLocation = '') {
+  const camDangers = getActiveCameraDangers().map((z) => ({
+    label: `${z.area_name} (${z.threat_type})`,
+    areaName: z.area_name,
+    threatType: z.threat_type,
+    x: z.x,
+    y: z.y,
+    direction_deg: z.direction_deg,
+    fov_deg: z.fov_deg,
+    range_pct: z.range_pct,
+    fromCamera: true,
+  }));
+
+  const merged = [];
+  const seen = new Set();
+  const pushItem = (item) => {
+    const lbl = typeof item === 'string' ? item : (item?.label || item?.areaName || '');
+    const key = lbl.trim().toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    merged.push(typeof item === 'string' ? { label: item } : item);
+  };
+
+  camDangers.forEach(pushItem);
+  (callerDangers || []).forEach(pushItem);
+  (blueprintDangers || []).forEach(pushItem);
+  if (incidentLocation && String(incidentLocation).trim()) {
+    pushItem({ label: String(incidentLocation).trim() });
+  }
+  return merged;
+}
+
+function labelMatchesTarget(dangerLabel, targetLabel) {
+  const dl = String(dangerLabel || '').toLowerCase();
+  const tl = String(targetLabel || '').toLowerCase();
+  if (!dl || !tl) return false;
+  if (dl.includes(tl) || tl.includes(dl)) return true;
+  const words = dl.split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+  return words.some((w) => tl.includes(w));
+}
+
+function buildSpatialDangerConstraints(sd, allDanger) {
+  const exits = sd?.exits || [];
+  const rooms = sd?.rooms || [];
+
+  const blockedIds = [];
+  const dangerPoints = [];
+
+  for (const ex of exits) {
+    if (allDanger.some((d) => labelMatchesTarget(d.label || d.areaName || d, ex.label))) {
+      blockedIds.push(ex.id);
+    }
+  }
+
+  for (const d of allDanger) {
+    // Direct normalized camera coordinates from /cameras
+    if (typeof d.x === 'number' && typeof d.y === 'number') {
+      const dirRad = ((Number(d.direction_deg || 0)) * Math.PI) / 180;
+      const rng = Number(d.range_pct || 0.2);
+      const px = Math.max(0.02, Math.min(0.98, d.x + rng * 0.55 * Math.cos(dirRad)));
+      const py = Math.max(0.02, Math.min(0.98, d.y + rng * 0.55 * Math.sin(dirRad)));
+      dangerPoints.push({
+        x: px,
+        y: py,
+        camX: d.x,
+        camY: d.y,
+        directionDeg: Number(d.direction_deg || 0),
+        fovDeg: Number(d.fov_deg || 70),
+        rangePct: Number(d.range_pct || 0.22),
+        radiusPct: Math.max(0.08, Number(d.range_pct || 0.22) * 0.5),
+        label: d.label || d.areaName,
+      });
+    }
+    // Match named danger area to room pixels (blocks doorway/corridor if inside/adjacent)
+    for (const r of rooms) {
+      if (labelMatchesTarget(d.label || d.areaName || d, `Room ${r.roomNumber}`)) {
+        dangerPoints.push({ cx: r.cx, cy: r.cy, label: d.label || d });
+      }
+    }
+  }
+
+  return { blockedIds, dangerPoints };
+}
+
+function buildShelterInPlaceMeasures(roomLabel, dangerAreas, threatType = 'emergency') {
+  const dangerText = dangerAreas.length
+    ? dangerAreas.map((d) => d.label || d.areaName || d).join(', ')
+    : 'the adjacent corridor/exit';
+  const t = String(threatType || '').toLowerCase();
+  const isFireOrSmoke = t.includes('fire') || t.includes('smoke') || t.includes('gas');
+
+  const steps = [
+    {
+      instruction: `Stay inside ${roomLabel}`,
+      detail: `Do NOT leave your area — the only egress path passes through active danger (${dangerText}).`,
+      distance: '0m',
+      warning: 'Exiting toward the hazard could trap you in smoke or flames',
+    },
+    {
+      instruction: 'Check & keep the door closed',
+      detail: 'Test door warmth with the back of your hand. Keep it shut and latched if warm or smoky outside.',
+      distance: null,
+      warning: 'A closed door blocks toxic smoke and heat spread',
+    },
+    {
+      instruction: isFireOrSmoke ? 'Seal door gaps & vents' : 'Lock & barricade door',
+      detail: isFireOrSmoke
+        ? 'Pack wet towels, clothes, or sheets tightly under the door and around vents to block smoke.'
+        : 'Lock/wedge the door shut and stay out of direct line of sight from windows and hallways.',
+      distance: null,
+      warning: null,
+    },
+    {
+      instruction: isFireOrSmoke ? 'Turn off AC & stay low' : 'Stay quiet & low',
+      detail: isFireOrSmoke
+        ? 'Switch off AC/fans immediately and stay close to the floor where cooler, cleaner air collects.'
+        : 'Silence ringers/alerts and stay low behind sturdy furniture.',
+      distance: null,
+      warning: null,
+    },
+    {
+      instruction: 'Signal & alert responders',
+      detail: 'Move near an exterior window (do NOT break/jump unless instructed), wave a flashlight or bright cloth, and call 100/112 or trigger SOS.',
+      distance: null,
+      warning: 'Share your exact floor and room number so rescuers reach you first',
+    },
+  ];
+
+  return {
+    shelterInPlace: true,
+    canEvacuate: false,
+    exitLabel: 'NONE — SHELTER IN PLACE',
+    exitId: null,
+    reason: `No safe exit path available: all routes from ${roomLabel} cross ${dangerText}. Stay put and follow shelter-in-place safety measures.`,
+    trappedReason: `Only egress path is blocked by ${dangerText}.`,
+    safetyMeasures: steps.map((s) => `${s.instruction}: ${s.detail}`),
+    assemblyPoint: `Remain sealed inside ${roomLabel} until rescued by emergency responders`,
+    steps,
+  };
+}
+
+async function queryFlaskEvacuationRoute({ floorId, userLocation, dangerZone, dangerType, additionalInfo = '' }) {
+  const flaskBase = process.env.EVACUATION_SERVICE_URL || 'http://localhost:5000';
+  const flaskRes = await fetch(`${flaskBase}/api/get-evacuation-route`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      floor_id: floorId,
+      user_location: userLocation,
+      danger_zone: dangerZone || 'Reported emergency zone',
+      danger_type: dangerType || 'fire',
+      additional_info: additionalInfo || '',
+    }),
+    signal: AbortSignal.timeout(45000),
+  });
+  if (!flaskRes.ok) {
+    throw new Error(`Flask evacuation-service HTTP ${flaskRes.status}`);
+  }
+  const flaskData = await flaskRes.json();
+  if (!flaskData.success || !flaskData.route) {
+    throw new Error(flaskData.error || 'Flask evacuation-service failed to generate route');
+  }
+  return flaskData;
+}
+
+function mapFlaskRouteToNavigatorShape(flaskData, roomLabel, allDanger) {
+  const r = flaskData.route || {};
+  const canEvac = r.can_evacuate !== false && String(r.status || '').toUpperCase() !== 'SHELTER_IN_PLACE';
+
+  if (!canEvac) {
+    const measures = r.shelter_in_place_measures || [];
+    const base = buildShelterInPlaceMeasures(roomLabel, allDanger, r.danger_zone_assessment || 'fire');
+    const customSteps = measures.length
+      ? measures.map((txt, idx) => {
+          const ci = txt.indexOf(':');
+          return {
+            instruction: ci > -1 ? txt.slice(0, ci).trim() : `Safety Measure ${idx + 1}`,
+            detail: ci > -1 ? txt.slice(ci + 1).trim() : txt,
+            distance: idx === 0 ? '0m' : null,
+            warning: idx === 0 ? (r.blocked_reason || r.danger_zone_assessment || 'Exit path blocked by hazard') : null,
+          };
+        })
+      : base.steps;
+
+    return {
+      ...base,
+      steps: customSteps,
+      safetyMeasures: measures.length ? measures : base.safetyMeasures,
+      dangerAssessment: r.danger_zone_assessment || base.reason,
+      blockedReason: r.blocked_reason || r.danger_zone_assessment || base.trappedReason,
+      voiceAnnouncement: r.voice_announcement,
+      assemblyPoint: r.assembly_point || base.assemblyPoint,
+      source: 'flask+gemini',
+      reason: `SHELTER IN PLACE — ${r.blocked_reason || r.danger_zone_assessment || base.reason}`,
+    };
+  }
+
+  const rawSteps = r.primary_route?.steps || [];
+  const mappedSteps = rawSteps.map((s, i) => {
+    const ci = s.indexOf(':');
+    const instr = ci > -1 ? s.slice(0, ci).replace(/^Step\s*\d+[:\s]*/i, '').trim() : `Step ${i + 1}`;
+    const detail = ci > -1 ? s.slice(ci + 1).trim() : s;
+    return { instruction: instr || `Step ${i + 1}`, detail, distance: null, warning: null };
+  });
+
+  if (Array.isArray(r.safety_tips) && r.safety_tips.length) {
+    mappedSteps.push({
+      instruction: 'Safety & Assembly',
+      detail: `${r.safety_tips.slice(0, 2).join('. ')}. ${r.assembly_point || ''}`.trim(),
+      distance: r.primary_route?.distance || null,
+      warning: null,
+    });
+  }
+
+  return {
+    shelterInPlace: false,
+    canEvacuate: true,
+    exitLabel: r.primary_route?.exit_used || 'Nearest Safe Exit',
+    exitId: null,
+    steps: mappedSteps,
+    alternateRoute: r.alternate_route || null,
+    dangerAssessment: r.danger_zone_assessment || null,
+    assemblyPoint: r.assembly_point || null,
+    voiceAnnouncement: r.voice_announcement || null,
+    source: 'flask+gemini',
+    reason: `AI route via ${r.primary_route?.exit_used || 'nearest exit'} (${r.primary_route?.distance || 'verified safe'})`,
+  };
+}
+
 /* ═══════════════════════════════════════════════════════════════════════════
    POST /api/evacuation/pathfind
    Body: { roomNumber, blueprint, dangerZones, incidentLocation }
-   → Python A* → overlayImageB64 with path drawn on blueprint
+   → Python A* → overlayImageB64 with path drawn on blueprint (or shelter-in-place)
 ══════════════════════════════════════════════════════════════════════════════ */
 router.post('/pathfind', authMiddleware, async (req, res) => {
   const { roomNumber, blueprint = {}, dangerZones = [], incidentLocation } = req.body;
@@ -389,13 +629,8 @@ router.post('/pathfind', authMiddleware, async (req, res) => {
     });
   }
 
-  const allDanger     = [...dangerZones, ...(blueprint.dangerZones || [])];
-  const blockedLabels = allDanger.map(d => (d.label || String(d)).toLowerCase());
-  const blockedIds    = sd.exits
-    .filter(e => blockedLabels.some(bl =>
-      bl.split(' ').some(w => w.length > 3 && e.label.toLowerCase().includes(w))
-    ))
-    .map(e => e.id);
+  const allDanger = mergeDangerSources(dangerZones, blueprint.dangerZones || [], incidentLocation);
+  const { blockedIds, dangerPoints } = buildSpatialDangerConstraints(sd, allDanger);
 
   try {
     const result = await runSpatialAnalyzer({
@@ -406,6 +641,7 @@ router.post('/pathfind', authMiddleware, async (req, res) => {
       targetRoomId:   srcRoom.id,
       targetExitId:   null,
       blockedIds,
+      dangerPoints,
       gridResolution: 4,
     });
 
@@ -413,6 +649,22 @@ router.post('/pathfind', authMiddleware, async (req, res) => {
       return res.status(422).json({
         error:      result.error,
         suggestion: 'Ensure rooms and exits are connected by light-coloured corridors. Dark pixels are walls.',
+      });
+    }
+
+    if (result.shelterInPlace || result.trapped) {
+      const shelter = buildShelterInPlaceMeasures(`Room ${roomNumber}`, allDanger, allDanger[0]?.threatType || 'fire');
+      return res.json({
+        ...shelter,
+        roomNumber,
+        totalDistPx:     0,
+        totalDistM:      0,
+        pathSmoothed:    [],
+        overlayImageB64: result.overlayImageB64,
+        walkGridB64:     result.walkGridB64,
+        trappedReason:   result.trappedReason || shelter.trappedReason,
+        source:          'astar+shelter',
+        blockedCount:    blockedIds.length + dangerPoints.length,
       });
     }
 
@@ -425,6 +677,8 @@ router.post('/pathfind', authMiddleware, async (req, res) => {
     );
 
     return res.json({
+      shelterInPlace:  false,
+      canEvacuate:     true,
       exitLabel:       result.exitLabel,
       exitId:          result.exitId,
       roomNumber,
@@ -436,7 +690,7 @@ router.post('/pathfind', authMiddleware, async (req, res) => {
       steps,
       source:          'astar+gemini',
       reason:          'A* pixel pathfinding · ' + result.pathNodeCount + ' nodes · ~' + result.totalDistM + 'm',
-      blockedCount:    blockedIds.length,
+      blockedCount:    blockedIds.length + dangerPoints.length,
     });
 
   } catch (err) {
@@ -508,26 +762,134 @@ function defaultSteps(exitLabel, segments) {
   return steps;
 }
 
+/* ─── Dynamic Gemini text router when neither spatialData nor Flask floorId exists ── */
+async function generateDynamicTextRoute({ userLocation, blueprint = {}, allDanger = [], incidentLocation = '' }) {
+  const exits = blueprint.exits || [];
+  const zones = blueprint.zones || [];
+  const dangerList = allDanger.map((d) => d.label || d.areaName || String(d)).filter(Boolean);
+  const safeExits = exits.filter((e) => !dangerList.some((dl) => labelMatchesTarget(dl, e.label)));
+
+  // Deterministic trap check: if exits exist and ALL exits are blocked, stay put immediately
+  if (exits.length > 0 && safeExits.length === 0) {
+    return buildShelterInPlaceMeasures(userLocation, allDanger, allDanger[0]?.threatType || 'fire');
+  }
+
+  const key = geminiKey();
+  if (key) {
+    const prompt =
+      `You are an emergency evacuation coordinator.\n` +
+      `Occupant Location: ${userLocation}\n` +
+      `Facility Summary: ${blueprint.summary || 'Multi-room facility'}\n` +
+      `Exits: ${exits.map((e) => `${e.label} (${e.notes || e.direction || ''})`).join('; ') || 'Main Exit'}\n` +
+      `Zones: ${zones.map((z) => z.label).join(', ') || 'General'}\n` +
+      `Active Danger Zones: ${dangerList.join(', ') || incidentLocation || 'None reported'}\n\n` +
+      `Determine if a safe path exists from ${userLocation} without entering the active danger zone(s).\n` +
+      `If the only egress passes through the danger zone OR all exits are blocked, set "canEvacuate": false and give "safetyMeasures".\n` +
+      `Otherwise give specific turn-by-turn steps toward the safest available exit.\n\n` +
+      `Respond ONLY with valid JSON:\n` +
+      `{"canEvacuate":true,"exitLabel":"Exit name","reason":"Short reason","steps":[{"instruction":"Exit door","detail":"Walk away from hazard","distance":null,"warning":null}],"safetyMeasures":[]}`;
+    try {
+      const raw = await callGemini([{ text: prompt }], 1400);
+      const parsed = extractJSON(raw);
+      if (parsed.canEvacuate === false) {
+        const base = buildShelterInPlaceMeasures(userLocation, allDanger, allDanger[0]?.threatType || 'fire');
+        const measures = Array.isArray(parsed.safetyMeasures) && parsed.safetyMeasures.length ? parsed.safetyMeasures : null;
+        return {
+          ...base,
+          reason: parsed.reason || base.reason,
+          safetyMeasures: measures || base.safetyMeasures,
+          steps: parsed.steps?.length ? parsed.steps : base.steps,
+          source: 'gemini+shelter',
+        };
+      }
+      if (Array.isArray(parsed.steps) && parsed.steps.length) {
+        return {
+          shelterInPlace: false,
+          canEvacuate: true,
+          exitLabel: parsed.exitLabel || safeExits[0]?.label || exits[0]?.label || 'Nearest Safe Exit',
+          reason: parsed.reason || 'Dynamic AI route avoiding hazards',
+          steps: parsed.steps,
+          source: 'gemini',
+        };
+      }
+    } catch (e) {
+      console.warn('[DynamicRoute] Gemini fallback failed:', e.message);
+    }
+  }
+
+  // Last-resort hazard-aware dynamic fallback (varies per userLocation, exits, and hazards)
+  if (safeExits.length === 0 && exits.length > 0) {
+    return buildShelterInPlaceMeasures(userLocation, allDanger, 'fire');
+  }
+  return hazardAwareFallback(userLocation, safeExits.length ? safeExits : exits, dangerList);
+}
+
 /* ═══════════════════════════════════════════════════════════════════════════
-   POST /api/evacuation/route  (legacy zone-based)
+   POST /api/evacuation/route  (zone-based routing, backed by Flask/Gemini)
 ══════════════════════════════════════════════════════════════════════════════ */
 router.post('/route', authMiddleware, async (req, res) => {
-  const { zone, exits = [], blueprint = {} } = req.body;
+  const { zone, exits = [], blueprint = {}, incidentLocation = '', dangerZones = [] } = req.body;
   if (!zone) return res.status(400).json({ error: 'zone required' });
+
+  const allDanger = mergeDangerSources(dangerZones, blueprint.dangerZones || [], incidentLocation);
   const prePath = blueprint.paths?.find(p => p.from === zone.id);
-  if (prePath?.steps?.length > 0) {
+  if (prePath?.steps?.length > 0 && allDanger.length === 0) {
     const nearestExit = exits.find(e => e.id === (zone.nearestExit || prePath.to)) || exits[0];
-    return res.json({ exitLabel: nearestExit?.label || 'Nearest Exit', reason: 'Pre-mapped route', steps: prePath.steps, source: 'blueprint' });
+    return res.json({
+      shelterInPlace: false,
+      canEvacuate: true,
+      exitLabel: nearestExit?.label || 'Nearest Exit',
+      reason: 'Pre-mapped route',
+      steps: prePath.steps,
+      source: 'blueprint',
+    });
   }
-  return res.json(fallbackRoute(zone, exits));
+
+  // If Flask floor plan ID exists, query Flask Gemini Vision on the real image
+  let flaskFloorId = blueprint._flaskFloorId;
+  if (!flaskFloorId) {
+    try {
+      const flaskBase = process.env.EVACUATION_SERVICE_URL || 'http://localhost:5000';
+      const listRes = await fetch(`${flaskBase}/api/floor-plans`, { signal: AbortSignal.timeout(4000) });
+      if (listRes.ok) {
+        const plans = await listRes.json();
+        if (plans?.[0]?.id) flaskFloorId = plans[0].id;
+      }
+    } catch {}
+  }
+
+  if (flaskFloorId) {
+    try {
+      const dangerStr = allDanger.map(d => d.label || d.areaName || String(d)).join(', ') || 'None specified';
+      const flaskData = await queryFlaskEvacuationRoute({
+        floorId: flaskFloorId,
+        userLocation: zone.label || 'Unknown Zone',
+        dangerZone: dangerStr,
+        dangerType: allDanger[0]?.threatType || 'fire',
+      });
+      return res.json(mapFlaskRouteToNavigatorShape(flaskData, zone.label || 'this zone', allDanger));
+    } catch (err) {
+      console.warn('[Route] Flask query failed, falling back to Gemini text:', err.message);
+    }
+  }
+
+  const dyn = await generateDynamicTextRoute({
+    userLocation: zone.label || 'Current Zone',
+    blueprint: { ...blueprint, exits },
+    allDanger,
+    incidentLocation,
+  });
+  return res.json(dyn);
 });
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   POST /api/evacuation/room-route  (proxies to /pathfind if spatialData exists)
+   POST /api/evacuation/room-route  (A* -> Flask Gemini Vision -> Gemini text)
 ══════════════════════════════════════════════════════════════════════════════ */
 router.post('/room-route', authMiddleware, async (req, res) => {
-  const { roomNumber, blueprint = {}, dangerZones = [] } = req.body;
+  const { roomNumber, blueprint = {}, dangerZones = [], incidentLocation = '' } = req.body;
   if (!roomNumber) return res.status(400).json({ error: 'roomNumber required' });
+
+  const allDanger = mergeDangerSources(dangerZones, blueprint.dangerZones || [], incidentLocation);
 
   if (blueprint.spatialData?.rooms?.length && blueprint.spatialData?.imageBase64) {
     const sd       = blueprint.spatialData;
@@ -540,22 +902,34 @@ router.post('/room-route', authMiddleware, async (req, res) => {
         message: 'Room ' + roomNumber + ' not in blueprint. ' + known.length + ' rooms: ' + known.slice(0, 8).join(', ') + '.' });
     }
 
-    const allDanger     = [...dangerZones, ...(blueprint.dangerZones || [])];
-    const blockedLabels = allDanger.map(d => (d.label || String(d)).toLowerCase());
-    const blockedIds    = sd.exits.filter(e =>
-      blockedLabels.some(bl => bl.split(' ').some(w => w.length > 3 && e.label.toLowerCase().includes(w)))
-    ).map(e => e.id);
+    const { blockedIds, dangerPoints } = buildSpatialDangerConstraints(sd, allDanger);
 
     try {
       const result = await runSpatialAnalyzer({
         imageBase64: sd.imageBase64, mediaType: sd.mediaType || 'image/png',
         rooms: sd.rooms, exits: sd.exits,
         targetRoomId: srcRoom.id, targetExitId: null,
-        blockedIds, gridResolution: 4,
+        blockedIds, dangerPoints, gridResolution: 4,
       });
       if (!result.success) return res.status(422).json({ error: result.error });
+
+      if (result.shelterInPlace || result.trapped) {
+        const shelter = buildShelterInPlaceMeasures(`Room ${roomNumber}`, allDanger, allDanger[0]?.threatType || 'fire');
+        return res.json({
+          ...shelter,
+          roomNumber,
+          totalDistM: 0,
+          pathSmoothed: [],
+          overlayImageB64: result.overlayImageB64,
+          walkGridB64: result.walkGridB64,
+          trappedReason: result.trappedReason || shelter.trappedReason,
+          source: 'astar+shelter',
+        });
+      }
+
       const steps = await generateStepsGemini(result.pathSmoothed, result.exitLabel, roomNumber, allDanger, sd);
       return res.json({
+        shelterInPlace: false, canEvacuate: true,
         exitLabel: result.exitLabel, exitId: result.exitId, roomNumber,
         totalDistM: result.totalDistM, pathSmoothed: result.pathSmoothed,
         overlayImageB64: result.overlayImageB64, walkGridB64: result.walkGridB64,
@@ -566,36 +940,63 @@ router.post('/room-route', authMiddleware, async (req, res) => {
     }
   }
 
-  // Pure text fallback
-  const normRoom   = normalizeRoom(roomNumber);
-  const knownRooms = (blueprint.rooms || []).map(r => normalizeRoom(r));
-  if (!knownRooms.includes(normRoom) && knownRooms.length > 0) {
-    return res.json({ notInBlueprint: true, roomNumber, knownRooms,
-      message: 'Room ' + roomNumber + ' not found. ' + knownRooms.length + ' rooms mapped.' });
+  // Check Flask floor plan (when blueprint was loaded from Flask evacuation-service)
+  let flaskFloorId = blueprint._flaskFloorId;
+  if (!flaskFloorId) {
+    try {
+      const flaskBase = process.env.EVACUATION_SERVICE_URL || 'http://localhost:5000';
+      const listRes = await fetch(`${flaskBase}/api/floor-plans`, { signal: AbortSignal.timeout(4000) });
+      if (listRes.ok) {
+        const plans = await listRes.json();
+        if (plans?.[0]?.id) flaskFloorId = plans[0].id;
+      }
+    } catch {}
   }
-  const zone    = blueprint.zones?.find(z => z.id === blueprint.roomToZone?.[normRoom]);
-  const prePath = blueprint.paths?.find(p => p.from === zone?.id);
-  if (prePath?.steps?.length > 0) {
-    const exit = blueprint.exits?.find(e => e.id === blueprint.roomToExit?.[normRoom]) || blueprint.exits?.[0];
-    return res.json({ exitLabel: exit?.label || 'Nearest Exit', roomNumber, reason: 'Pre-mapped', steps: prePath.steps, source: 'blueprint' });
+
+  if (flaskFloorId) {
+    try {
+      const dangerStr = allDanger.map(d => d.label || d.areaName || String(d)).join(', ') || 'None specified';
+      const flaskData = await queryFlaskEvacuationRoute({
+        floorId: flaskFloorId,
+        userLocation: `Room ${roomNumber}`,
+        dangerZone: dangerStr,
+        dangerType: allDanger[0]?.threatType || 'fire',
+      });
+      const mapped = mapFlaskRouteToNavigatorShape(flaskData, `Room ${roomNumber}`, allDanger);
+      return res.json({ ...mapped, roomNumber });
+    } catch (err) {
+      console.warn('[RoomRoute] Flask query failed, trying Gemini text:', err.message);
+    }
   }
-  return res.json(fallbackRoute(zone || { label: 'Room ' + roomNumber }, blueprint.exits || []));
+
+  const dyn = await generateDynamicTextRoute({
+    userLocation: `Room ${roomNumber}`,
+    blueprint,
+    allDanger,
+    incidentLocation,
+  });
+  return res.json({ ...dyn, roomNumber });
 });
 
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
-function fallbackRoute(zone, exits) {
-  const exit = exits?.[0];
+function hazardAwareFallback(userLocation, safeExits, dangerList) {
+  const exit = safeExits?.[0];
+  const exitName = exit?.label || 'Nearest Unobstructed Exit';
+  const dangerText = dangerList.length ? dangerList.join(', ') : null;
   return {
-    exitLabel: exit?.label || 'Nearest Exit',
-    reason:    'Follow building signage',
-    source:    'fallback',
+    shelterInPlace: false,
+    canEvacuate: true,
+    exitLabel: exitName,
+    reason: dangerText ? `Dynamic route avoiding ${dangerText}` : `Exit guidance from ${userLocation}`,
+    source: 'fallback',
     steps: [
-      { instruction: 'Stay calm',           detail: 'Breathe and assess your surroundings',            distance: null,   warning: null },
-      { instruction: 'Check door first',    detail: 'Touch door — if hot, do NOT open it',             distance: null,   warning: 'Hot door = fire on other side' },
-      { instruction: 'Follow exit signs',   detail: 'Look for illuminated green EXIT signs',            distance: null,   warning: null },
-      { instruction: 'Use stairs only',     detail: 'Do NOT use elevators during emergencies',          distance: null,   warning: 'Elevators unsafe in emergencies' },
-      { instruction: 'Exit the building',   detail: 'Head to ' + (exit ? exit.label : 'nearest exit'), distance: null,   warning: null },
-      { instruction: 'Assembly point',      detail: 'Move 50m+ from building, wait for staff',         distance: '50m+', warning: null },
+      { instruction: `Leave ${userLocation}`, detail: 'Feel the door with the back of your hand first; only open if cool.', distance: null, warning: 'Hot door = hazard behind it — stay inside if hot' },
+      dangerText
+        ? { instruction: 'Move away from hazard', detail: `Avoid ${dangerText}; take the opposite corridor toward ${exitName}.`, distance: null, warning: `Active hazard near ${dangerText}` }
+        : { instruction: 'Locate EXIT signs', detail: `Follow illuminated green EXIT signs toward ${exitName}.`, distance: null, warning: null },
+      { instruction: 'Use stairs only', detail: 'Do NOT use elevators during emergencies.', distance: null, warning: 'Elevators unsafe in emergencies' },
+      { instruction: `Exit via ${exitName}`, detail: 'Close doors behind you and exit the building.', distance: null, warning: null },
+      { instruction: 'Go to assembly point', detail: 'Move 50m+ away from the building and report to staff.', distance: '50m+', warning: null },
     ],
   };
 }
@@ -687,22 +1088,32 @@ router.post('/guest-instructions', authMiddleware, async (req, res) => {
 
           const urgencyMap = { HIGH: 'high', CRITICAL: 'critical', MEDIUM: 'medium', LOW: 'medium' };
           const urgency    = urgencyMap[(r.urgency_level || 'HIGH').toUpperCase()] || 'high';
+          const canEvacuate = r.can_evacuate !== false && String(r.status || '').toUpperCase() !== 'SHELTER_IN_PLACE';
 
           const doNotSteps = (r.safety_tips || []).filter(t => /do not|don't|avoid|never/i.test(t));
           const specialTips = (r.safety_tips || []).filter(t => !/do not|don't|avoid|never/i.test(t));
 
+          const shelterMeasures = Array.isArray(r.shelter_in_place_measures) ? r.shelter_in_place_measures : [];
           const instructions = {
-            summary:        r.danger_zone_assessment || `Evacuate from Room ${roomNumber} immediately.`,
-            urgency,
+            canEvacuate,
+            shelterInPlace: !canEvacuate,
+            blockedReason:  r.blocked_reason || null,
+            shelterMeasures,
+            summary:        r.danger_zone_assessment || (canEvacuate
+              ? `Evacuate from Room ${roomNumber} immediately.`
+              : `STAY WHERE YOU ARE inside Room ${roomNumber} — the only exit path is blocked by ${emergencyLocation}.`),
+            urgency:        canEvacuate ? urgency : 'critical',
             primaryRoute: {
-              exitName: r.primary_route?.exit_used || 'Nearest Exit',
-              steps:    mapSteps(r.primary_route?.steps),
+              exitName: r.primary_route?.exit_used || (canEvacuate ? 'Nearest Exit' : 'NONE — SHELTER IN PLACE'),
+              steps:    canEvacuate
+                ? mapSteps(r.primary_route?.steps)
+                : (shelterMeasures.length ? mapSteps(shelterMeasures) : mapSteps(r.primary_route?.steps)),
             },
             alternateRoute: {
               exitName: r.alternate_route?.exit_used || 'Alternate Exit',
-              steps:    mapSteps(r.alternate_route?.steps),
+              steps:    canEvacuate ? mapSteps(r.alternate_route?.steps) : [],
             },
-            doNotDo:       doNotSteps.length ? doNotSteps : ['Do not use elevators', 'Do not return to your room'],
+            doNotDo:       doNotSteps.length ? doNotSteps : ['Do not open hot or smoky doors', 'Do not use elevators'],
             assemblyPoint: r.assembly_point || null,
             specialNote:   specialTips.length ? specialTips.join(' ') : null,
           };
@@ -761,16 +1172,20 @@ GUEST INFORMATION:
 - Room Number: ${roomNumber}
 ${floorPlanContext}
 
-Generate personalized, calm, step-by-step evacuation instructions for Room ${roomNumber}. The instructions must:
-1. Be specific to their room number and the incident location
-2. Account for the emergency type (fire = stay low, avoid smoke; flood = go up; security = avoid exits near threat)
+Generate personalized, calm, safety instructions for Room ${roomNumber}. The instructions must:
+1. Check if Room ${roomNumber} can safely reach an exit WITHOUT passing through "${emergencyLocation}". If the only exit path is blocked by "${emergencyLocation}", set "canEvacuate": false, "shelterInPlace": true, tell the occupant to STAY WHERE THEY ARE, and put detailed shelter-in-place safety measures in "shelterMeasures".
+2. Account for the emergency type (fire = stay low, seal door cracks, shut off AC; flood = move upward; security = lock/barricade door)
 3. Be written in calm, clear language
-4. Include what to do BEFORE leaving the room
-5. Give a primary route and a backup route
-6. End with assembly point guidance
+4. Include what to do BEFORE leaving the room (or while sheltering inside)
+5. Give a primary route and backup route when "canEvacuate": true
+6. End with assembly point or rescue-signaling guidance
 
 Respond ONLY with valid JSON:
 {
+  "canEvacuate": true,
+  "shelterInPlace": false,
+  "blockedReason": null,
+  "shelterMeasures": [],
   "summary": "One sentence summary of their situation and urgency",
   "urgency": "high|medium|critical",
   "primaryRoute": {

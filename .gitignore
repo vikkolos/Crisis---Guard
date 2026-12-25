@@ -3,21 +3,37 @@
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
-# 1. Project Reports, Documentation & Generation Scripts (Auto-generated)
+# 0. Local Academic Reports, Diagrams, Proposals & Scratch Work
+# ------------------------------------------------------------------------------
+CrisisGuard_Figures/
+kscst_work/
+paper_work/
+report_fix_work/
+report_diagrams/
+ppt_extracted_images/
+build_*.py
+assemble_report.py
+report_helpers.py
+generate_diagrams.py
+generate_major_report.py
+generate_proper_report.py
+WhatsApp Image*.jpeg
+WhatsApp Image*.jpg
+WhatsApp Image*.png
+
+# Word/Office temporary lock files
+~$*.docx
+~$*.xlsx
+~$*.pptx
+
+# ------------------------------------------------------------------------------
+# 1. Generated Reports & Presentations
 # ------------------------------------------------------------------------------
 *.docx
 *.pdf
 *.pptx
 CrisisGuard_Final_Year_Project_Report.*
 CrisisGuard_Major_Project_Report*
-report_diagrams/
-ppt_extracted_images/
-generate_diagrams.py
-generate_major_report.py
-generate_proper_report.py
-assemble_report.py
-build_*.py
-report_helpers.py
 _extract_*.txt
 _tmp_*.txt
 
@@ -35,18 +51,30 @@ evidence/
 **/evidence/
 ai_evidence/
 **/ai_evidence/
+02ai/api_received_evidence/
+02ai/violence/*.avi
+02ai/violence/*.mp4
+02ai/violence/*.txt
+02ai/yolov5-fire-detection/input.mp4
 **/yolov5/runs/
 runs/
 **/runs/
+capture_*.jpg
+manual_*.avi
 
 # ------------------------------------------------------------------------------
-# 3. Dynamic Uploads, Cache & Floor Plan Storage
+# 3. Dynamic Uploads, Cache & Runtime Floor Plan Storage
 # ------------------------------------------------------------------------------
-**/uploads/*
-!**/uploads/.gitkeep
+cache/
 **/cache/*
 !**/cache/.gitkeep
+uploads/
+**/uploads/*
+!**/uploads/.gitkeep
+**/uploads/layouts/*
+**/uploads/camera_media/*
 floor_plans.json
+**/floor_plans.json
 
 # ------------------------------------------------------------------------------
 # 4. Environment Variables, Secrets & API Keys
@@ -93,9 +121,7 @@ __pycache__/
 *$py.class
 *.so
 .Python
-build/
 develop-eggs/
-dist/
 downloads/
 eggs/
 .eggs/

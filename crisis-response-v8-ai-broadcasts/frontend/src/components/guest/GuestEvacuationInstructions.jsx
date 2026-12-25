@@ -115,17 +115,33 @@ export default function GuestEvacuationInstructions({ broadcastData, roomNumber,
 
       const urgencyMap = { HIGH: 'high', CRITICAL: 'critical', MEDIUM: 'medium', LOW: 'medium' };
       const urgency = urgencyMap[(r.urgency_level || 'HIGH').toUpperCase()] || 'high';
+      const canEvacuate = r.can_evacuate !== false && String(r.status || '').toUpperCase() !== 'SHELTER_IN_PLACE';
+      const shelterMeasures = Array.isArray(r.shelter_in_place_measures) ? r.shelter_in_place_measures : [];
 
       setInstructions({
-        summary: r.danger_zone_assessment || `Evacuate from Room ${roomNumber} immediately. Follow the route below.`,
-        urgency,
+        canEvacuate,
+        shelterInPlace: !canEvacuate,
+        blockedReason: r.blocked_reason || null,
+        shelterMeasures,
+        summary: r.danger_zone_assessment || (canEvacuate
+          ? `Evacuate from Room ${roomNumber} immediately. Follow the route below.`
+          : `STAY WHERE YOU ARE inside Room ${roomNumber} — no safe exit route is clear.`),
+        urgency: canEvacuate ? urgency : 'critical',
         primaryRoute: {
-          exitName: r.primary_route?.exit_used || 'Nearest Exit',
-          steps: primarySteps,
+          exitName: r.primary_route?.exit_used || (canEvacuate ? 'Nearest Exit' : 'NONE — SHELTER IN PLACE'),
+          steps: canEvacuate ? primarySteps : (shelterMeasures.length ? shelterMeasures.map((txt, idx) => {
+            const ci = txt.indexOf(':');
+            return {
+              step: idx + 1,
+              action: ci > -1 ? txt.slice(0, ci).trim() : `Safety Measure ${idx + 1}`,
+              detail: ci > -1 ? txt.slice(ci + 1).trim() : txt,
+              warning: idx === 0 ? (r.blocked_reason || 'Exit path passes through danger area') : null,
+            };
+          }) : primarySteps),
         },
         alternateRoute: {
           exitName: r.alternate_route?.exit_used || 'Alternate Exit',
-          steps: altSteps,
+          steps: canEvacuate ? altSteps : [],
         },
         doNotDo: (r.safety_tips || []).filter(t =>
           /do not|don't|avoid|never/i.test(t)
@@ -278,53 +294,75 @@ export default function GuestEvacuationInstructions({ broadcastData, roomNumber,
               <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4">
 
                 {/* Urgency + Summary */}
-                <div className="rounded-xl p-4"
-                  style={{ background: urgency.bg, border: `1px solid ${urgency.border}` }}>
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="text-xs font-bold px-2 py-0.5 rounded-full"
-                      style={{ background: urgency.color, color: '#fff' }}>
-                      {urgency.label}
-                    </span>
-                    <span className="text-xs text-slate-400">AI Assessment · Room {roomNumber}</span>
+                {instructions.shelterInPlace ? (
+                  <div className="rounded-xl p-4"
+                    style={{ background: 'rgba(245,158,11,0.14)', border: '2px solid rgba(245,158,11,0.65)' }}>
+                    <div className="flex items-center gap-2 mb-2">
+                      <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-amber-500 text-black animate-pulse">
+                        🛑 STAY WHERE YOU ARE — SHELTER IN PLACE
+                      </span>
+                    </div>
+                    <p className="text-sm font-semibold text-white leading-relaxed">{instructions.summary}</p>
+                    {instructions.blockedReason && (
+                      <p className="text-xs text-amber-300 mt-1.5">{instructions.blockedReason}</p>
+                    )}
                   </div>
-                  <p className="text-sm text-white leading-relaxed">{instructions.summary}</p>
-                </div>
+                ) : (
+                  <div className="rounded-xl p-4"
+                    style={{ background: urgency.bg, border: `1px solid ${urgency.border}` }}>
+                    <div className="flex items-center gap-2 mb-2">
+                      <span className="text-xs font-bold px-2 py-0.5 rounded-full"
+                        style={{ background: urgency.color, color: '#fff' }}>
+                        {urgency.label}
+                      </span>
+                      <span className="text-xs text-slate-400">AI Assessment · Room {roomNumber}</span>
+                    </div>
+                    <p className="text-sm text-white leading-relaxed">{instructions.summary}</p>
+                  </div>
+                )}
 
-                {/* Route tabs */}
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => setActiveRoute('primary')}
-                    className="flex-1 py-2 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5"
-                    style={{
-                      background: activeRoute === 'primary' ? 'rgba(239,68,68,0.2)' : '#1a2235',
-                      border: `1px solid ${activeRoute === 'primary' ? 'rgba(239,68,68,0.5)' : '#1e2d45'}`,
-                      color: activeRoute === 'primary' ? '#f87171' : '#64748b',
-                    }}>
-                    <Route size={12} /> Primary Route
-                  </button>
-                  {instructions.alternateRoute?.steps?.length > 0 && (
+                {/* Route tabs (hidden when sheltering in place) */}
+                {!instructions.shelterInPlace && (
+                  <div className="flex gap-2">
                     <button
-                      onClick={() => setActiveRoute('alternate')}
+                      onClick={() => setActiveRoute('primary')}
                       className="flex-1 py-2 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5"
                       style={{
-                        background: activeRoute === 'alternate' ? 'rgba(59,130,246,0.2)' : '#1a2235',
-                        border: `1px solid ${activeRoute === 'alternate' ? 'rgba(59,130,246,0.4)' : '#1e2d45'}`,
-                        color: activeRoute === 'alternate' ? '#60a5fa' : '#64748b',
+                        background: activeRoute === 'primary' ? 'rgba(239,68,68,0.2)' : '#1a2235',
+                        border: `1px solid ${activeRoute === 'primary' ? 'rgba(239,68,68,0.5)' : '#1e2d45'}`,
+                        color: activeRoute === 'primary' ? '#f87171' : '#64748b',
                       }}>
-                      <ArrowRight size={12} /> Backup Route
+                      <Route size={12} /> Primary Route
                     </button>
-                  )}
-                </div>
+                    {instructions.alternateRoute?.steps?.length > 0 && (
+                      <button
+                        onClick={() => setActiveRoute('alternate')}
+                        className="flex-1 py-2 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5"
+                        style={{
+                          background: activeRoute === 'alternate' ? 'rgba(59,130,246,0.2)' : '#1a2235',
+                          border: `1px solid ${activeRoute === 'alternate' ? 'rgba(59,130,246,0.4)' : '#1e2d45'}`,
+                          color: activeRoute === 'alternate' ? '#60a5fa' : '#64748b',
+                        }}>
+                        <ArrowRight size={12} /> Backup Route
+                      </button>
+                    )}
+                  </div>
+                )}
 
-                {/* Route steps */}
+                {/* Route steps / Shelter-in-Place Measures */}
                 {currentRoute && (
                   <div className="rounded-xl overflow-hidden"
-                    style={{ background: '#1a2235', border: '1px solid #1e2d45' }}>
+                    style={{
+                      background: '#1a2235',
+                      border: `1px solid ${instructions.shelterInPlace ? 'rgba(245,158,11,0.45)' : '#1e2d45'}`,
+                    }}>
                     <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
                       <span className="text-xs font-semibold text-slate-300">
-                        {activeRoute === 'primary' ? '🟢 Primary' : '🔵 Backup'} — {currentRoute.exitName}
+                        {instructions.shelterInPlace
+                          ? `🛡️ Shelter-in-Place Safety Measures — Room ${roomNumber}`
+                          : `${activeRoute === 'primary' ? '🟢 Primary' : '🔵 Backup'} — ${currentRoute.exitName}`}
                       </span>
-                      <span className="text-xs text-slate-600">{currentRoute.steps?.length} steps</span>
+                      <span className="text-xs text-slate-600">{currentRoute.steps?.length} {instructions.shelterInPlace ? 'measures' : 'steps'}</span>
                     </div>
                     <div className="px-4">
                       {(currentRoute.steps || []).map((step, i) => (

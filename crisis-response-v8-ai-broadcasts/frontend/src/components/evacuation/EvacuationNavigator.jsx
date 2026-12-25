@@ -22,7 +22,7 @@ import {
   ImageOff, Eye, GitBranch, Plus, Grid, RefreshCw
 } from 'lucide-react';
 import { useAuthStore, useSocketStore } from '../../store';
-import { evacuationApi } from '../../utils/api';
+import { evacuationApi, cameraApi } from '../../utils/api';
 
 /* ─── Helpers ───────────────────────────────────────────────────── */
 function normalizeRoom(r) {
@@ -440,20 +440,23 @@ function HazardSimulator({ blueprint, activeHazards, onHazardChange }) {
 function TurnByTurn({ route, voiceOn, onToggleVoice, onReset }) {
   const [step, setStep]       = useState(0);
   const [done, setDone]       = useState(false);
+  const isTrapped = !!(route?.shelterInPlace || route?.canEvacuate === false);
 
   useEffect(() => {
-    if (voiceOn && route?.steps?.[0])
-      speak('Evacuation started. ' + route.steps[0].instruction + '. ' + route.steps[0].detail);
+    if (voiceOn && route?.steps?.[0]) {
+      const prefix = isTrapped ? 'Attention. Shelter in place. Do not exit. ' : 'Evacuation started. ';
+      speak(prefix + route.steps[0].instruction + '. ' + route.steps[0].detail);
+    }
   }, []);
 
   if (done) return (
     <motion.div initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }}
-      className="rounded-2xl p-6 text-center" style={{ background: '#0a1f12', border: '2px solid rgba(16,185,129,0.5)' }}>
-      <div className="w-14 h-14 rounded-full mx-auto mb-3 flex items-center justify-center" style={{ background: 'rgba(16,185,129,0.15)' }}>
-        <CheckCircle size={28} className="text-emerald-400" />
+      className="rounded-2xl p-6 text-center" style={{ background: isTrapped ? '#1c1206' : '#0a1f12', border: `2px solid ${isTrapped ? 'rgba(245,158,11,0.5)' : 'rgba(16,185,129,0.5)'}` }}>
+      <div className="w-14 h-14 rounded-full mx-auto mb-3 flex items-center justify-center" style={{ background: isTrapped ? 'rgba(245,158,11,0.15)' : 'rgba(16,185,129,0.15)' }}>
+        <CheckCircle size={28} className={isTrapped ? 'text-amber-400' : 'text-emerald-400'} />
       </div>
-      <p className="text-base font-black text-white mb-1">You reached the exit!</p>
-      <p className="text-xs text-slate-400 mb-4">Move to the assembly point and wait for staff.</p>
+      <p className="text-base font-black text-white mb-1">{isTrapped ? 'All safety measures completed' : 'You reached the exit!'}</p>
+      <p className="text-xs text-slate-400 mb-4">{isTrapped ? 'Stay low by an exterior window, signal responders, and wait for rescue.' : 'Move to the assembly point and wait for staff.'}</p>
       <button onClick={onReset} className="text-xs text-slate-500 hover:text-white flex items-center justify-center gap-1.5 mx-auto transition-colors">
         <RotateCcw size={11} /> Start over
       </button>
@@ -465,7 +468,11 @@ function TurnByTurn({ route, voiceOn, onToggleVoice, onReset }) {
   const pct    = (step / route.steps.length) * 100;
 
   function next() {
-    if (isLast) { setDone(true); if (voiceOn) speak('You have reached the exit. Move to the assembly point.'); return; }
+    if (isLast) {
+      setDone(true);
+      if (voiceOn) speak(isTrapped ? 'Safety measures complete. Stay where you are and wait for emergency responders.' : 'You have reached the exit. Move to the assembly point.');
+      return;
+    }
     const n = step + 1; setStep(n);
     if (voiceOn) speak(`Step ${n+1}. ${route.steps[n].instruction}. ${route.steps[n].detail}`);
   }
@@ -476,12 +483,14 @@ function TurnByTurn({ route, voiceOn, onToggleVoice, onReset }) {
 
   return (
     <motion.div initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }}
-      className="rounded-2xl overflow-hidden" style={{ border: '2px solid rgba(239,68,68,0.4)', background: '#0a0d14' }}>
-      <div className="px-4 py-3 flex items-center justify-between" style={{ background: 'rgba(239,68,68,0.08)' }}>
+      className="rounded-2xl overflow-hidden" style={{ border: `2px solid ${isTrapped ? 'rgba(245,158,11,0.65)' : 'rgba(239,68,68,0.4)'}`, background: '#0a0d14' }}>
+      <div className="px-4 py-3 flex items-center justify-between" style={{ background: isTrapped ? 'rgba(245,158,11,0.12)' : 'rgba(239,68,68,0.08)' }}>
         <div className="flex items-center gap-2">
-          <div className="w-2 h-2 rounded-full bg-red-400 animate-pulse" />
-          <span className="text-xs font-bold text-red-400 tracking-wider uppercase">→ {route.exitLabel || 'Exit'}</span>
-          {route.totalDistM && <span className="text-xs text-slate-600">~{route.totalDistM}m</span>}
+          <div className={`w-2 h-2 rounded-full animate-pulse ${isTrapped ? 'bg-amber-400' : 'bg-red-400'}`} />
+          <span className={`text-xs font-bold tracking-wider uppercase ${isTrapped ? 'text-amber-400' : 'text-red-400'}`}>
+            {isTrapped ? '🛑 SHELTER IN PLACE — STAY PUT' : `→ ${route.exitLabel || 'Exit'}`}
+          </span>
+          {!isTrapped && route.totalDistM && <span className="text-xs text-slate-600">~{route.totalDistM}m</span>}
         </div>
         <div className="flex items-center gap-2">
           <button onClick={onToggleVoice} className="text-slate-500 hover:text-white transition-colors">
@@ -491,18 +500,18 @@ function TurnByTurn({ route, voiceOn, onToggleVoice, onReset }) {
         </div>
       </div>
       <div className="h-1 bg-slate-900">
-        <motion.div className="h-full" style={{ background: 'linear-gradient(90deg,#ef4444,#f97316)' }}
+        <motion.div className="h-full" style={{ background: isTrapped ? 'linear-gradient(90deg,#f59e0b,#ef4444)' : 'linear-gradient(90deg,#ef4444,#f97316)' }}
           animate={{ width: pct + '%' }} transition={{ duration: 0.3 }} />
       </div>
       <div className="px-4 py-4 space-y-3">
         <div className="flex justify-between text-xs text-slate-500">
-          <span>Step {step+1} of {route.steps.length}</span>
+          <span>{isTrapped ? 'Safety Measure' : 'Step'} {step+1} of {route.steps.length}</span>
           <span>{s?.distance || ''}</span>
         </div>
         <div className="rounded-2xl p-4 flex items-center gap-4" style={{ background: '#1a2235', border: '1px solid #1e2d45' }}>
           <div className="w-14 h-14 rounded-2xl flex items-center justify-center shrink-0"
-            style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.2)' }}>
-            <DirectionIcon instruction={s?.instruction} size={26} />
+            style={{ background: isTrapped ? 'rgba(245,158,11,0.14)' : 'rgba(239,68,68,0.12)', border: `1px solid ${isTrapped ? 'rgba(245,158,11,0.35)' : 'rgba(239,68,68,0.2)'}` }}>
+            {isTrapped ? <AlertTriangle size={26} className="text-amber-400" /> : <DirectionIcon instruction={s?.instruction} size={26} />}
           </div>
           <div className="flex-1 min-w-0">
             <p className="text-xl font-black text-white leading-tight">{s?.instruction}</p>
@@ -529,8 +538,10 @@ function TurnByTurn({ route, voiceOn, onToggleVoice, onReset }) {
             style={{ background: '#1a2235', border: '1px solid #1e2d45', color: '#94a3b8' }}>← Back</button>
           <button onClick={next}
             className="flex-1 py-2.5 rounded-xl font-bold text-sm text-white flex items-center justify-center gap-2"
-            style={{ background: isLast ? 'linear-gradient(135deg,#10b981,#059669)' : 'linear-gradient(135deg,#ef4444,#b91c1c)' }}>
-            {isLast ? <><CheckCircle size={15} /> I'm at the exit</> : <>Next <ChevronRight size={15} /></>}
+            style={{ background: isLast ? 'linear-gradient(135deg,#10b981,#059669)' : (isTrapped ? 'linear-gradient(135deg,#d97706,#b45309)' : 'linear-gradient(135deg,#ef4444,#b91c1c)') }}>
+            {isLast
+              ? <><CheckCircle size={15} /> {isTrapped ? 'Done — Sheltering Safely' : "I'm at the exit"}</>
+              : <>Next <ChevronRight size={15} /></>}
           </button>
         </div>
         {voiceOn && (
@@ -564,6 +575,14 @@ export default function EvacuationNavigator({ incidentLocation, dangerZones = []
   const [showPathMap,   setShowPathMap]   = useState(false);
   const [roomNotFound,  setRoomNotFound]  = useState(null);
   const [activeHazards, setActiveHazards] = useState([]);
+  const [cameraDangers, setCameraDangers] = useState([]);
+
+  // Sync live camera danger zones from /cameras
+  useEffect(() => {
+    cameraApi.dangerZones()
+      .then((d) => setCameraDangers(d.dangerZones || []))
+      .catch(() => {});
+  }, []);
 
   const normUserRoom = normalizeRoom(user?.room);
   const hasRoom      = !!normUserRoom;
@@ -718,7 +737,21 @@ export default function EvacuationNavigator({ incidentLocation, dangerZones = []
       speak('Attention. ' + (data.title || 'Emergency evacuation required.') + ' Please evacuate immediately.');
       toast.error('🚨 EVACUATE NOW — ' + (data.title || 'Emergency'), { duration: 30000 });
     });
-    return () => { socket.off('blueprint:updated'); socket.off('evacuation:ready'); socket.off('evacuation:alert'); };
+    socket.on('camera:danger_marked', ({ dangerZone }) => {
+      if (dangerZone) {
+        setCameraDangers((prev) => [dangerZone, ...prev.filter((d) => d.camera_id !== dangerZone.camera_id)]);
+      }
+    });
+    socket.on('camera:danger_cleared', ({ cameraId }) => {
+      setCameraDangers((prev) => prev.filter((d) => d.camera_id !== cameraId));
+    });
+    return () => {
+      socket.off('blueprint:updated');
+      socket.off('evacuation:ready');
+      socket.off('evacuation:alert');
+      socket.off('camera:danger_marked');
+      socket.off('camera:danger_cleared');
+    };
   }, [socket, hasRoom, normUserRoom]);
 
   useEffect(() => {
@@ -726,7 +759,17 @@ export default function EvacuationNavigator({ incidentLocation, dangerZones = []
     if (blueprint.zones.length === 1) setSelectedZone(blueprint.zones[0].id);
   }, [blueprint]);
 
-  const allDanger = [...dangerZones, ...activeHazards, ...(blueprint?.dangerZones || [])];
+  const mappedCamDangers = cameraDangers.map((z) => ({
+    label: `${z.area_name} (${z.threat_type})`,
+    areaName: z.area_name,
+    threatType: z.threat_type,
+    x: z.x,
+    y: z.y,
+    direction_deg: z.direction_deg,
+    fov_deg: z.fov_deg,
+    range_pct: z.range_pct,
+  }));
+  const allDanger = [...mappedCamDangers, ...dangerZones, ...activeHazards, ...(blueprint?.dangerZones || [])];
 
   function isExitBlocked(exit) {
     return allDanger.some(d => {
@@ -757,6 +800,7 @@ export default function EvacuationNavigator({ incidentLocation, dangerZones = []
             summary:     blueprint.summary,
             dangerZones: blueprint.dangerZones,
             spatialData: blueprint.spatialData,
+            _flaskFloorId: blueprint._flaskFloorId,
           },
           dangerZones:     allDanger,
           incidentLocation,
@@ -766,7 +810,7 @@ export default function EvacuationNavigator({ incidentLocation, dangerZones = []
         if (!zone) { setLoading(false); return; }
         result = await evacuationApi.getRoute({
           zone, exits: blueprint.exits || [],
-          blueprint: { summary: blueprint.summary, paths: blueprint.paths },
+          blueprint: { summary: blueprint.summary, paths: blueprint.paths, _flaskFloorId: blueprint._flaskFloorId },
           incidentLocation, dangerZones: allDanger,
         });
       }
@@ -781,6 +825,9 @@ export default function EvacuationNavigator({ incidentLocation, dangerZones = []
                    || blueprint.exits?.[0];
       setRoute({ ...result, exit: exitObj });
       if (result.overlayImageB64) setShowPathMap(true);
+      if ((result.shelterInPlace || result.canEvacuate === false) && voiceOn) {
+        speak(result.voiceAnnouncement || `Attention. Stay where you are inside Room ${user?.room || 'your room'}. No safe exit route is clear. Seal the door and await rescue.`);
+      }
     } catch (err) {
       toast.error('Could not calculate route — follow emergency exit signs');
       console.error('[Route]', err);
@@ -1040,25 +1087,39 @@ export default function EvacuationNavigator({ incidentLocation, dangerZones = []
             </div>
           )}
 
-          {/* Route preview */}
+          {/* Route preview (or Shelter-in-Place alert when trapped) */}
           <AnimatePresence>
-            {route && !navigating && (
+            {route && !navigating && (() => {
+              const isTrapped = !!(route.shelterInPlace || route.canEvacuate === false);
+              return (
               <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}
-                className="rounded-2xl overflow-hidden" style={{ border: '1px solid rgba(239,68,68,0.25)', background: '#0f1a2e' }}>
-                <div className="px-4 py-3 border-b border-slate-800">
+                className="rounded-2xl overflow-hidden"
+                style={{
+                  border: `1.5px solid ${isTrapped ? 'rgba(245,158,11,0.6)' : 'rgba(239,68,68,0.25)'}`,
+                  background: isTrapped ? '#1c1206' : '#0f1a2e',
+                }}>
+                <div className="px-4 py-3 border-b" style={{ borderColor: isTrapped ? 'rgba(245,158,11,0.25)' : '#1e293b' }}>
                   <div className="flex items-center gap-2 mb-0.5">
-                    <CheckCircle size={13} className="text-emerald-400" />
-                    <span className="text-xs font-bold text-white">Route to: <span className="text-emerald-400">{route.exit?.label || route.exitLabel}</span></span>
-                    <span className="text-xs text-slate-600 ml-auto">{route.steps?.length} steps</span>
+                    {isTrapped
+                      ? <AlertTriangle size={14} className="text-amber-400 animate-pulse" />
+                      : <CheckCircle size={13} className="text-emerald-400" />}
+                    <span className="text-xs font-bold text-white">
+                      {isTrapped
+                        ? <span className="text-amber-400">🛑 STAY WHERE YOU ARE — SHELTER IN PLACE</span>
+                        : <>Route to: <span className="text-emerald-400">{route.exit?.label || route.exitLabel}</span></>}
+                    </span>
+                    <span className="text-xs text-slate-500 ml-auto">{route.steps?.length} {isTrapped ? 'measures' : 'steps'}</span>
                   </div>
-                  {route.reason && <p className="text-xs text-slate-500">{route.reason}</p>}
-                  {route.totalDistM && <p className="text-xs text-red-400/60">~{route.totalDistM}m corridor distance</p>}
+                  {route.reason && <p className="text-xs text-slate-300 mt-1">{route.reason}</p>}
+                  {!isTrapped && route.totalDistM ? <p className="text-xs text-red-400/60">~{route.totalDistM}m corridor distance</p> : null}
                   <div className="flex items-center gap-2 mt-1">
-                    <span className="text-xs text-red-400/60">
-                      {route.source === 'astar+gemini' ? '✦ A* pixel pathfinding · Gemini-extracted coords'
+                    <span className="text-xs text-amber-400/80">
+                      {route.source === 'astar+shelter' ? '✦ A* verified all exit paths pass through active danger'
+                       : route.source === 'flask+gemini' ? '✦ Gemini Vision live floor-plan analysis'
+                       : route.source === 'astar+gemini' ? '✦ A* pixel pathfinding · Gemini-extracted coords'
                        : route.source === 'dijkstra+ai' ? '✦ Dijkstra graph routing'
                        : route.source === 'blueprint' ? '✦ Pre-mapped route'
-                       : '✦ General guidance'}
+                       : '✦ Dynamic safety guidance'}
                     </span>
                     {route.overlayImageB64 && !showPathMap && (
                       <button onClick={() => setShowPathMap(true)}
@@ -1068,16 +1129,19 @@ export default function EvacuationNavigator({ incidentLocation, dangerZones = []
                     )}
                   </div>
                 </div>
-                <div className="px-4 py-3 space-y-2.5 max-h-52 overflow-y-auto">
+                <div className="px-4 py-3 space-y-2.5 max-h-60 overflow-y-auto">
                   {route.steps?.map((s, i) => (
                     <div key={i} className="flex items-start gap-3">
                       <div className="w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold shrink-0 mt-0.5"
-                        style={{ background: 'rgba(239,68,68,0.12)', color: '#f87171' }}>{i+1}</div>
+                        style={{
+                          background: isTrapped ? 'rgba(245,158,11,0.16)' : 'rgba(239,68,68,0.12)',
+                          color: isTrapped ? '#fbbf24' : '#f87171',
+                        }}>{i+1}</div>
                       <div className="flex-1">
                         <p className="text-xs font-semibold text-white">{s.instruction}</p>
-                        <p className="text-xs text-slate-500">{s.detail}</p>
+                        <p className="text-xs text-slate-400">{s.detail}</p>
                         {s.warning && (
-                          <p className="text-xs text-amber-500 mt-0.5 flex items-center gap-1">
+                          <p className="text-xs text-amber-400 mt-0.5 flex items-center gap-1">
                             <AlertTriangle size={10} />{s.warning}
                           </p>
                         )}
@@ -1086,15 +1150,19 @@ export default function EvacuationNavigator({ incidentLocation, dangerZones = []
                     </div>
                   ))}
                 </div>
-                <div className="px-4 py-3 border-t border-slate-800">
+                <div className="px-4 py-3 border-t flex gap-2" style={{ borderColor: isTrapped ? 'rgba(245,158,11,0.2)' : '#1e293b' }}>
                   <button onClick={() => setNavigating(true)}
-                    className="w-full py-2.5 rounded-xl font-bold text-sm text-white flex items-center justify-center gap-2"
-                    style={{ background: 'linear-gradient(135deg,#dc2626,#b91c1c)' }}>
-                    <StepForward size={15} /> {voiceOn ? 'Start Navigation (Voice On)' : 'Start Navigation'}
+                    className="flex-1 py-2.5 rounded-xl font-bold text-sm text-white flex items-center justify-center gap-2"
+                    style={{ background: isTrapped ? 'linear-gradient(135deg,#d97706,#b45309)' : 'linear-gradient(135deg,#dc2626,#b91c1c)' }}>
+                    <StepForward size={15} />
+                    {isTrapped
+                      ? (voiceOn ? 'Walk Through Safety Measures (Voice)' : 'Walk Through Safety Measures')
+                      : (voiceOn ? 'Start Navigation (Voice On)' : 'Start Navigation')}
                   </button>
                 </div>
               </motion.div>
-            )}
+              );
+            })()}
           </AnimatePresence>
 
           {/* Hazard simulator */}

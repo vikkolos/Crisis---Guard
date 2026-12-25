@@ -103,6 +103,58 @@ function createSchema() {
       created_by TEXT, sms_sent INTEGER DEFAULT 0, sms_count INTEGER DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now'))
     )`,
+    `CREATE TABLE IF NOT EXISTS floor_layouts (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      floor_number INTEGER DEFAULT 1,
+      description TEXT DEFAULT '',
+      image_filename TEXT NOT NULL,
+      image_width INTEGER DEFAULT 0,
+      image_height INTEGER DEFAULT 0,
+      created_by TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    )`,
+    `CREATE TABLE IF NOT EXISTS cameras (
+      id TEXT PRIMARY KEY,
+      layout_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      target_area TEXT NOT NULL,
+      floor INTEGER DEFAULT 1,
+      zone TEXT DEFAULT 'General',
+      x REAL NOT NULL,
+      y REAL NOT NULL,
+      direction_deg REAL DEFAULT 0,
+      fov_deg REAL DEFAULT 70,
+      range_pct REAL DEFAULT 0.22,
+      source_type TEXT DEFAULT 'webcam',
+      source_url TEXT DEFAULT '',
+      device_id TEXT DEFAULT '',
+      auto_broadcast INTEGER DEFAULT 1,
+      status TEXT DEFAULT 'online',
+      active_threat TEXT,
+      last_alert_id TEXT,
+      last_broadcast_id TEXT,
+      last_detection_at TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    )`,
+    `CREATE TABLE IF NOT EXISTS camera_danger_zones (
+      id TEXT PRIMARY KEY,
+      camera_id TEXT NOT NULL,
+      layout_id TEXT NOT NULL,
+      area_name TEXT NOT NULL,
+      threat_type TEXT NOT NULL,
+      confidence REAL DEFAULT 0,
+      x REAL NOT NULL,
+      y REAL NOT NULL,
+      direction_deg REAL NOT NULL,
+      fov_deg REAL NOT NULL,
+      range_pct REAL NOT NULL,
+      alert_id TEXT,
+      broadcast_id TEXT,
+      status TEXT DEFAULT 'active',
+      created_at TEXT DEFAULT (datetime('now')),
+      cleared_at TEXT
+    )`,
   ];
   tables.forEach(sql => run(sql));
 }

@@ -110,6 +110,26 @@ export function useSocket() {
       addLog({ type: 'system', message: '⏹️ Auto-simulation stopped' });
     });
 
+    socket.on('camera:danger_marked', ({ camera, dangerZone }) => {
+      if (user?.role === 'staff' || user?.role === 'dispatcher' || user?.role === 'admin') {
+        const area = dangerZone?.area_name || camera?.target_area || 'Mapped Area';
+        const threat = (dangerZone?.threat_type || camera?.active_threat || 'THREAT').toUpperCase();
+        toast.error(
+          `📹 ${camera?.name || 'Camera'}: ${threat} detected at ${area} — Danger Zone marked & Broadcast sent`,
+          { duration: 9000, style: { background: '#1a0a0a', border: '2px solid #ef4444', color: '#fecaca' } }
+        );
+      }
+    });
+
+    socket.on('broadcast:alert', (data) => {
+      if (user?.role !== 'guest') {
+        toast.error(
+          `📡 ${data.title}\n${data.emergencyLocation ? `Area: ${data.emergencyLocation}` : ''}`,
+          { duration: 10000, style: { background: '#1a1118', border: '1px solid #f97316', color: '#fed7aa' } }
+        );
+      }
+    });
+
     // Request notification permission
     if (Notification.permission === 'default') {
       Notification.requestPermission();

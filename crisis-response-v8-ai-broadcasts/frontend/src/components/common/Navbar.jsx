@@ -24,11 +24,13 @@ export default function Navbar() {
   if (user?.role === 'dispatcher' || user?.role === 'admin') {
     navLinks.push({ to: '/dispatcher', label: 'Command' });
     navLinks.push({ to: '/dispatcher/map', label: 'Live Map' });
+    navLinks.push({ to: '/cameras', label: 'Cameras & Layout' });
     navLinks.push({ to: '/simulation', label: 'Simulation', adminOnly: true });
   }
   if (user?.role === 'staff') {
     navLinks.push({ to: '/staff', label: 'Dashboard' });
     navLinks.push({ to: '/staff/map', label: 'Map' });
+    navLinks.push({ to: '/cameras', label: 'Cameras & Layout' });
   }
 
   function handleLogout() {
